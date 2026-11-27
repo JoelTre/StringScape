@@ -216,7 +216,7 @@ function decodeSessionGraph(graph,binaryFiles={}){
     if(!graph||!Array.isArray(graph.records))throw Error('Invalid session data.');
     const types={Float32Array,Float64Array,Int32Array,Uint32Array,Int16Array,Uint16Array,Int8Array,Uint8Array,Uint8ClampedArray};
     const objects=graph.records.map(r=>{
-        if(r.type==='Binary'){const data=binaryFiles[r.name];if(!(data instanceof Uint8Array)||data.byteLength!==r.length)throw Error('Missing session buffer: '+r.name);return data.byteOffset===0&&data.byteLength===data.buffer.byteLength?data.buffer:data.buffer.slice(data.byteOffset,data.byteOffset+data.byteLength);}
+        if(r.type==='Binary'){const data=binaryFiles[r.name];if(!(data instanceof Uint8Array)||data.byteLength!==r.length)throw Error('Missing session buffer: '+r.name);return data.buffer instanceof ArrayBuffer && data.byteOffset===0 && data.byteLength===data.buffer.byteLength ? data.buffer : new Uint8Array(data).buffer;}
         if(r.type==='TypedView')return null;
         if(r.type==='MemoryView')return {};
         if(r.type==='Map')return new Map();if(r.type==='Set')return new Set();

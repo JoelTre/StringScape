@@ -2451,7 +2451,7 @@
                     const searchPdb=async term=>{
                         if(!isCurrent()){controller.abort();throw Error('Search cancelled');}
                         const trimmed=String(term).trim();
-                        const node=trimmed?{type:'terminal',service:'full_text',parameters:{value:trimmed.split(/\s+/).join(' + ')}}:nodes.length===1?nodes[0]:{type:'group',logical_operator:'and',nodes};
+                        const node=trimmed?{type:'terminal',service:'full_text',parameters:{value:trimmed}}:nodes.length===1?nodes[0]:{type:'group',logical_operator:'and',nodes};
                         if(!trimmed&&!nodes.length)throw Error('Provide search terms.');
                         const record={query:trimmed||'Input sequences',ids:[],error:null};referenceSearchHistory.push(record);
                         try{
@@ -2473,10 +2473,25 @@
                             await Promise.all(hits.slice(index,index+4).map(enrichReferenceSearchHit));
                         }
                         if(!isCurrent()){controller.abort();throw Error('Search cancelled');}
-                        if(searchTaxon)for(const hit of hits)hit.infoOnlyReason='The active species filter applies to reference selection; use Search_PDB to verify this ID against it.';
+                        if(searchTaxon && ids.length) {
+                            const node={type:'terminal',service:'text',parameters:{attribute:'rcsb_entry_container_identifiers.entry_id',operator:'in',value:ids}};
+                            const response=await fetch('https://search.rcsb.org/rcsbsearch/v2/query',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({query:filterReferenceSearchBySpecies(node,searchTaxon),return_type:'entry',request_options:{paginate:{start:0,rows:ids.length}}}),signal:controller.signal});
+                            if(response.status!==204&&!response.ok) throw Error(`Could not verify species filter (RCSB HTTP ${response.status}).`);
+                            const allowed=new Set(response.status===204?[]:(await response.json()).result_set.map(hit=>hit.identifier.toUpperCase()));
+                            for(const hit of hits) if(!allowed.has(hit.identifier.toUpperCase()))hit.infoOnlyReason=`Does not match the active reference species filter (taxon ${searchTaxon}).`;
+                        }
                         return hits;
                     };
-                    const decision=await window.ModellerAI.searchReferences({query:searchQuery,sequences,searchPdb,viewPdbIds,signal:controller.signal,input:original,onStatus:message=>{if(isCurrent())report(message);}});
+                    const lookupPubmedPdb=async pmid=>{
+                        if(!/^\d+$/.test(String(pmid)))throw Error('Provide a numeric PubMed ID.');
+                        const query={type:'terminal',service:'text',parameters:{attribute:'rcsb_pubmed_container_identifiers.pubmed_id',operator:'exact_match',value:Number(pmid)}};
+                        const response=await fetch('https://search.rcsb.org/rcsbsearch/v2/query',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({query,return_type:'entry',request_options:{paginate:{start:0,rows:100}}}),signal:controller.signal});
+                        if(response.status===204)return {pmid:String(pmid),pdb_ids:[],total:0,source:'RCSB PDB',species_filter:searchTaxon||null};
+                        if(!response.ok)throw Error(`RCSB PMID lookup failed (HTTP ${response.status}).`);
+                        const data=await response.json();
+                        return {pmid:String(pmid),pdb_ids:(data.result_set||[]).map(hit=>hit.identifier).filter(id=>/^[0-9][A-Z0-9]{3}$/.test(id)),total:data.total_count,source:'RCSB PDB',species_filter:searchTaxon||null,note:'Candidates only. Inspect with View_info_for_PDB_IDs before selecting; species filter is checked during inspection.'};
+                    };
+                    const decision=await window.ModellerAI.searchReferences({query:searchQuery,sequences,searchPdb,viewPdbIds,lookupPubmedPdb,searchTaxon,signal:controller.signal,input:original,onStatus:message=>{if(isCurrent())report(message);}});
                     if(!isCurrent())return;
                     referenceSearchResults=decision.results;referenceSearchSequences=sequences;referenceSearchQuery=mode==='query'?searchQuery:null;
                     referenceSearchSessionId ||= `search-${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -23187,6 +23202,50 @@ function shareAssemblySourceAtoms(assembly,files){
 if (new URLSearchParams(location.search).has('stringscape')) {
     let syncingStringScape = false, lastSelection = '', lastSequence = null, lastAliases = null, lastTaxon = null, lastTheme = null;
     window.StringScapeEmbed = {
+        async inspectPdb(ids) {
+            const hits = ids.map(identifier => ({identifier}));
+            for (let i = 0; i < hits.length; i += 4) await Promise.all(hits.slice(i, i + 4).map(enrichReferenceSearchHit));
+            return hits;
+        },
+        async searchPdb(query) {
+            if (!String(query || '').trim()) throw Error('Provide search terms.');
+            const node = {type:'terminal', service:'full_text', parameters:{value:query.trim()}};
+            const response = await fetch('https://search.rcsb.org/rcsbsearch/v2/query', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({query:node,return_type:'entry',request_options:{results_verbosity:'verbose',paginate:{start:0,rows:25}}})});
+            if (response.status === 204) return [];
+            if (!response.ok) throw Error(`RCSB Search API returned HTTP ${response.status}.`);
+            const data = await response.json();
+            const hits = (data.result_set || []).filter(hit => /^[0-9][A-Z0-9]{3}$/.test(hit.identifier)).slice(0,25);
+            for (let i=0; i<hits.length; i+=4) await Promise.all(hits.slice(i,i+4).map(enrichReferenceSearchHit));
+            return hits;
+        },
+        async submitModel({description='', pdbIds=[], uniprotIds=[]}) {
+            if (!description.trim() && !pdbIds.length && !uniprotIds.length) throw Error('Provide a description, PDB IDs, or UniProt IDs.');
+            if (modelLoading || referenceSearchLoading || siftsLookupLoading) throw Error('A model build or lookup is already in progress.');
+            const set = (id,value) => {const input=document.getElementById(id); input.value=value; input.dispatchEvent(new Event('input',{bubbles:true}));};
+            set('referenceSearchInput', description);
+            set('pdbInput1', pdbIds.join(', '));
+            set('pdbInput2', uniprotIds.join(', '));
+            const previousGeneration = modelBuildGeneration;
+            if (pdbIds.length) completedReferenceSearchKey=currentReferenceSearchKey();
+            if (!description && !pdbIds.length && uniprotIds.length) set('referenceSearchInput', uniprotIds.join(', '));
+            document.getElementById('dualPdbForm').requestSubmit();
+            const deadline = Date.now() + 600000; let idleSince=null;
+            while (Date.now() < deadline) {
+                const state = window.getComplexAiState();
+                if (state.generation !== previousGeneration && window.isComplexAiOverviewReady()) return {status:'success', context:window.getComplexAiContext()};
+                const busy=referenceSearchLoading || siftsLookupLoading || stringMatchingLoading || modelLoading;
+                if (!busy && state.generation === previousGeneration) {
+                    idleSince ||= Date.now();
+                    if (Date.now()-idleSince > 10000) {
+                        const status=document.getElementById('referenceSequenceSearchStatus').textContent || document.getElementById('fetchSiftsStatus').textContent || document.getElementById('stringMatchStatus')?.textContent || 'The build did not start; review the modeller for required input.';
+                        return {status:'warning',message:status};
+                    }
+                } else idleSince=null;
+                if (state.generation !== previousGeneration && !modelLoading && !state.built && modelBuildStartedAt===null) return {status:'error',message:document.getElementById('errorMessage')?.textContent || 'The model build did not complete.'};
+                await new Promise(resolve=>setTimeout(resolve,500));
+            }
+            return {status:'pending', message:'The model is still building or waiting for input; check the modeller view.'};
+        },
         setInputs({pdbId='', uniprotIds=[]}) {
             for (const [id, value] of [['pdbInput1',pdbId],['pdbInput2',uniprotIds.join(', ')]]) {
                 const input=document.getElementById(id); input.value=value; input.dispatchEvent(new Event('input',{bubbles:true}));
