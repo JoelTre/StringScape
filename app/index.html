@@ -3947,6 +3947,9 @@
             overflow: visible;
             position: relative 
         }
+        body[data-app-mode="light"] .uploaded-file-list {
+            background: color-mix(in srgb, var(--surface-color-panel-alt), white 35%);
+        }
         .open-upload-btn {
             background: var(--accent-color) !important;
         }
@@ -4162,6 +4165,13 @@
         @keyframes uploadedFileLoadingPulse {
             0%, 100% { filter: brightness(0.85); }
             50% { filter: brightness(1.55); }
+        }
+        body:is(.light-mode, [data-app-mode="light"]) .uploaded-file-chip.is-loading {
+            animation-name: uploadedFileLoadingPulseLight;
+        }
+        @keyframes uploadedFileLoadingPulseLight {
+            0%, 100% { filter: brightness(0.9); }
+            50% { filter: brightness(1.08); }
         }
         #more-toggle {
             display: block;
@@ -4422,11 +4432,16 @@
             color: var(--text-color);
             font-size: 12px;
         }
-        #split-view-btn {
+        #desktop-connection-controls {
             position: absolute;
             top: 10px;
             right: calc(100% + 45px);
             z-index: 30;
+            display: flex;
+            align-items: stretch;
+            gap: 6px;
+        }
+        #split-view-btn, #remote-connect-toolbar-btn {
             width: auto;
             padding: 15px 12px;
             border-radius: 6px;
@@ -4436,6 +4451,7 @@
             color: var(--text-color);
             white-space: nowrap;
         }
+        #remote-connect-toolbar-btn { border: 0; }
         #split-view-btn:hover, #split-view-btn[aria-pressed="true"] { background: var(--accent-color); }
         body[data-app-mode="light"] .toggle-tab,
         body[data-app-mode="light"] #split-view-btn {
@@ -5174,7 +5190,7 @@
         /* Right Panel Top Annotations */
         .welcome-right-top-annotations {
             position: absolute;
-            right: 580px;
+            right: 750px;
             top: 1px;
             z-index: 16;
         }
@@ -5256,6 +5272,10 @@
             stroke-linejoin: round;
         }
         
+        .welcome-up-arrow { overflow: visible; }
+        .welcome-up-arrow path { stroke: #3498db; stroke-width: 2; fill: none; stroke-linecap: round; stroke-dasharray: 3, 2; }
+        .welcome-up-arrow polygon { fill: #3498db; }
+
         .welcome-bottom-annotation .welcome-arrow {
             width: 40px;
             height: 80px;
@@ -5313,12 +5333,30 @@
             background: var(--button-bg) !important;
             color: var(--text-color) !important;
         }
+        body[data-app-mode="light"] .uploaded-file-chip {
+            background: var(--surface-color-panel-alt) !important;
+            color: var(--text-color) !important;
+        }
+        body[data-app-mode="light"] .uploaded-file-chip-remove {
+            color: var(--text-color);
+        }
+        body[data-app-mode="light"] .uploaded-file-chip:hover {
+            background: var(--button-bg-hover) !important;
+        }
+        body[data-app-mode="light"] #ui-content > #pill-blue-btn,
+        body[data-app-mode="light"] .upload-inline-open-btn {
+            color: var(--text-color) !important;
+        }
+        body[data-app-mode="light"] #ui-content > #pill-blue-btn,
+        body[data-app-mode="light"] .upload-inline-open-btn,
         body[data-app-mode="light"] #searchBtn,
         body[data-app-mode="light"] #ask-ai-btn,
         body[data-app-mode="light"] #ai-history-launch-btn,
         body[data-app-mode="light"] #ai-python-console-btn {
             background: var(--surface-color-panel-alt) !important;
         }
+        body[data-app-mode="light"] #ui-content > #pill-blue-btn:hover,
+        body[data-app-mode="light"] .upload-inline-open-btn:hover,
         body[data-app-mode="light"] #searchBtn:hover,
         body[data-app-mode="light"] #ask-ai-btn:hover,
         body[data-app-mode="light"] #ai-history-launch-btn:hover,
@@ -5748,7 +5786,10 @@
     </div>
 </div>
 
-<button id="split-view-btn" type="button" aria-pressed="false" title="Open split view">←|→</button>
+<div id="desktop-connection-controls">
+    <button id="remote-connect-toolbar-btn" type="button" aria-label="Remote connect" title="Remote connect"><i class="fa-solid fa-mobile-screen-button" aria-hidden="true"></i></button>
+    <button id="split-view-btn" type="button" aria-pressed="false" title="Open split view">←|→</button>
+</div>
 
 <div id="secondary-left-panel" class="hidden" aria-label="Secondary canvas species filters">
     <div id="secondary-left-panel-toggle" class="toggle-tab"><span>◂</span></div>
@@ -6470,26 +6511,34 @@
     
     <!-- Right Panel Annotations -->
     <div class="welcome-right-top-annotations">
-        <div class="welcome-annotation" style="top: 17px;">
-            <svg class="welcome-arrow hand-drawn" viewBox="0 0 150 80" preserveAspectRatio="none">
-                <path d="M 0 40 Q 30 38 55 36" stroke="#3498db" stroke-width="2" fill="none" stroke-linecap="round" stroke-dasharray="3,2"/>
-                <polygon points="65,36 55,31 55,41" fill="#3498db"/>
+        <div class="welcome-annotation" style="top: 19px; left: -90px;">
+            <svg class="welcome-arrow hand-drawn welcome-up-arrow" viewBox="0 0 80 80" preserveAspectRatio="none" style="width: 80px;">
+                <path d="M 0 40 L 55 40" />
+                <polygon points="62,40 52,35 52,45" />
+            </svg>
+            <div class="welcome-label">Remote connect and split view</div>
+        </div>
+
+        <div class="welcome-annotation" style="top: 84px; left: 165px;">
+            <svg class="welcome-arrow hand-drawn welcome-up-arrow" viewBox="0 0 345 80" preserveAspectRatio="none" style="width: 345px;">
+                <defs><marker id="welcome-arrowhead-1" viewBox="0 0 10 8" refX="9" refY="4" markerWidth="10" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path d="M 0 0 L 10 4 L 0 8 Z" style="fill:#3498db;stroke:none" /></marker></defs>
+                <path d="M 0 40 Q 85 40 145 -17" marker-end="url(#welcome-arrowhead-1)" />
             </svg>
             <div class="welcome-label">Search</div>
         </div>
-        
-        <div class="welcome-annotation" style="top: 58px;">
-            <svg class="welcome-arrow hand-drawn" viewBox="0 0 150 80" preserveAspectRatio="none">
-                <path d="M 0 40 Q 50 38 70 42" stroke="#3498db" stroke-width="2" fill="none" stroke-linecap="round" stroke-dasharray="3,2"/>
-                <polygon points="80,42 70,37 70,47" fill="#3498db"/>
+
+        <div class="welcome-annotation" style="top: 125px; left: 165px;">
+            <svg class="welcome-arrow hand-drawn welcome-up-arrow" viewBox="0 0 270 80" preserveAspectRatio="none" style="width: 270px;">
+                <defs><marker id="welcome-arrowhead-2" viewBox="0 0 10 8" refX="9" refY="4" markerWidth="10" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path d="M 0 0 L 10 4 L 0 8 Z" style="fill:#3498db;stroke:none" /></marker></defs>
+                <path d="M 0 40 Q 30 40 87 -45" marker-end="url(#welcome-arrowhead-2)" />
             </svg>
             <div class="welcome-label">Selection Tools</div>
         </div>
-        
-        <div class="welcome-annotation" style="top: 99px;">
-            <svg class="welcome-arrow hand-drawn" viewBox="0 0 150 80" preserveAspectRatio="none">
-                <path d="M 0 43 Q 50 45 100 41" stroke="#3498db" stroke-width="2" fill="none" stroke-linecap="round" stroke-dasharray="3,2"/>
-                <polygon points="110,41 100,36 100,46" fill="#3498db"/>
+
+        <div class="welcome-annotation" style="top: 166px; left: 165px;">
+            <svg class="welcome-arrow hand-drawn welcome-up-arrow" viewBox="0 0 370 80" preserveAspectRatio="none" style="width: 370px;">
+                <defs><marker id="welcome-arrowhead-3" viewBox="0 0 10 8" refX="9" refY="4" markerWidth="10" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path d="M 0 0 L 10 4 L 0 8 Z" style="fill:#3498db;stroke:none" /></marker></defs>
+                <path d="M 0 40 Q 100 40 185 -57" marker-end="url(#welcome-arrowhead-3)" />
             </svg>
             <div class="welcome-label">Key</div>
         </div>
@@ -6559,7 +6608,7 @@
 <script src="expression-data.js"></script>
 <script src="expression-sources.js?v=geo-sample-data"></script>
 <script src="expression-ui.js?v=geo-sample-data"></script>
-<script id="main-script" src="script.js?v=excel-support"></script>
+<script id="main-script" src="script.js?v=20261127-pdb-sequence-length"></script>
 <script src="variable-menus.js?v=expression-menu-ellipsis"></script>
 <script type="module" src="remote.js"></script>
 

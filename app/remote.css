@@ -60,3 +60,18 @@ body[data-app-mode="light"] .remote-connect-dialog .remote-heading-icon {
 .remote-connect-dialog .remote-share-status { margin: 8px 0; color: var(--muted-text-color); font-size: 12px; line-height: 1.4; }
 .remote-connect-dialog .remote-share-status:empty { display: none; }
 .remote-connect-dialog #remote-stop { margin-top: 10px; }
+
+.remote-connect-dialog #remote-copy-link, .remote-connect-dialog #remote-resume { margin: 12px 0 0; padding: 8px 12px; border: 1px solid var(--border-color-strong); border-radius: 9px; background: var(--surface-color-panel); color: var(--text-color); cursor: pointer; }
+.remote-connect-dialog .remote-link-help, .remote-connect-dialog .remote-wait-setting { color: var(--muted-text-color); font-size: 12px; line-height: 1.45; }
+.remote-connect-dialog .remote-link-help { margin: 8px 0; }
+.remote-connect-dialog .remote-wait-setting { display: flex; justify-content: center; align-items: center; gap: 8px; margin: 12px 0 0; }
+.remote-connect-dialog [hidden] { display: none !important; }
+
+#remote-connect-toolbar-btn:hover { background: var(--button-bg-hover); }
+body[data-app-mode="light"] #remote-connect-toolbar-btn { background: var(--surface-color-panel-alt); }
+body[data-app-mode="light"] #remote-connect-toolbar-btn:hover { background: var(--button-bg-hover); }
+#remote-connect-toolbar-btn.is-connected, body[data-app-mode="light"] #remote-connect-toolbar-btn.is-connected { color: #fff; background: #c83030; animation: remote-phone-pulse 1.5s ease-in-out infinite; }
+@keyframes remote-phone-pulse { 50% { background: #ef5050; box-shadow: 0 0 0 5px rgba(232, 55, 55, .28); } }
+@media (prefers-reduced-motion: reduce) { #remote-connect-toolbar-btn.is-connected { animation: none; } }
+
+#remote-connect-toolbar-btn { min-width: 52px; border: 0; font-size: 17px; }

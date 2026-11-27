@@ -728,6 +728,10 @@ function drawChevronCanvasLabel(context, label, x, y) {
     let proteinComplexStructureOverlayBackgroundObserver = null;
     let proteinInfoZoomHotkeyState = null;
     let proteinComplexStructuresMetadataById = new Map();
+    let proteinComplexStructureImages = new Map();
+    let proteinComplexStructuresSessionRevision = 0;
+    const structuresSessionFileName = 'structures_dashboard.json';
+    let structuresSessionNeedsResume = false;
     let proteinComplexStructuresLoadPromise = null;
     let proteinComplexStructuresPinnedPdbIds = new Set();
     let proteinComplexStructuresPlaceholderSrc = 'data:image/svg+xml;charset=UTF-8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 500"><defs><linearGradient id="g" x1="0" x2="1" y1="0" y2="1"><stop offset="0%" stop-color="#293546"/><stop offset="100%" stop-color="#111822"/></linearGradient></defs><rect width="800" height="500" rx="32" fill="url(#g)"/><g fill="none" stroke="#6f8ca9" stroke-width="10" stroke-linecap="round" opacity="0.6"><line x1="296" y1="140" x2="318" y2="125"/><line x1="430" y1="135" x2="475" y2="170"/><line x1="360" y1="170" x2="340" y2="240"/><line x1="480" y1="220" x2="380" y2="270"/><line x1="275" y1="190" x2="310" y2="245"/></g><g fill="none" stroke="#6f8ca9" stroke-width="10" opacity="0.8"><circle cx="250" cy="150" r="46"/><circle cx="374" cy="120" r="56"/><circle cx="510" cy="190" r="42"/><circle cx="330" cy="300" r="62"/></g><text x="50%" y="88%" text-anchor="middle" font-family="Arial, sans-serif" font-size="28" fill="#a9c3da">Protein Complex Preview</text></svg>');    let nodeHoverTooltipTimer = null;
@@ -1043,6 +1047,26 @@ function drawChevronCanvasLabel(context, label, x, y) {
         {"type": "function", "function": {"name": "Attach_screenshot", "description": "Attaches the most recent screenshot from View_screenshot to an AI message. Set capture_new to take and attach a new screenshot.", "parameters": {"type": "object", "properties": {"capture_new": {"type": "boolean", "default": false}, "message": {"type": "string"}}}}},
         { type: 'function', function: { name: 'Search_Pubmed', description: 'Search PubMed with query and/or protein_id. query supports native PubMed Boolean AND/OR/NOT, parentheses, phrases and field tags; pass it unchanged. Optional publication_date_from/to filter publication dates. When both query and protein_id are supplied, intersect their results. Returns titles, abstracts, journal, publication/article/history dates, indexed chemicals and enzymes, associated resource identifiers and publication relationships where supplied. Cite papers in replies using (cite: PMID1, PMID2) to show clickable paper previews. Missing fields remain empty. Uses gene links for known protein metadata, otherwise identifier text search. Supply query or protein_id.', parameters: { type: 'object', properties: { query: { type: 'string', description: 'General PubMed query, e.g. (TP53 OR BRCA1) AND apoptosis NOT review[pt].' }, protein_id: { type: 'string', description: 'Optional protein/node ID from the network; narrows query when also provided.' }, publication_date_from: { type: 'string', description: 'Inclusive publication date lower bound: YYYY, YYYY/MM, YYYY/MM/DD; hyphens accepted.' }, publication_date_to: { type: 'string', description: 'Inclusive publication date upper bound, same formats. A year or month includes its final day.' }, limit: { type: 'integer', minimum: 1, maximum: 20, default: 10 }, offset: { type: 'integer', minimum: 0, default: 0 } } } } },
     ];
+    // Model tool schemas are shared with the embedded modeller once it has loaded.
+    const modellerToolNames = ['Get_chain_sequences','Get_protein_annotations','Get_model_context','Get_current_selection','List_binding_sites','Get_binding_site','Select_model_entity','Select_model_residues','Edit_animation'];
+    const modelToolSchemas = {
+        Get_chain_sequences:{chains:{type:'array',items:{type:'string'}},accession:{type:'string'},start:{type:'integer'},end:{type:'integer'},detail:{type:'string',enum:['summary','sequence','residues','atoms']}},
+        Get_protein_annotations:{accession:{type:'string'},section:{type:'string'},start:{type:'integer'},end:{type:'integer'}},
+        Get_model_context:{section:{type:'string'}}, Get_current_selection:{}, List_binding_sites:{}, Get_binding_site:{site:{type:'string'}},
+        Select_model_entity:{mode:{type:'string',enum:['atom','residue','chain','identical']},chain:{type:'string'},residueNumber:{type:'integer'},insertionCode:{type:'string'},atomName:{type:'string'},additive:{type:'boolean'}},
+        Select_model_residues:{operation:{type:'string',enum:['replace','add']},groups:{type:'array',items:{type:'object',properties:{chains:{type:'array',items:{type:'string'}},residues:{type:'array',items:{anyOf:[{type:'integer'},{type:'object',properties:{number:{type:'integer'},insertionCode:{type:'string'}}}]}}}}}},
+        Edit_animation:{description:{type:'string'}}
+    };
+    const modelDescriptions = {
+        Get_chain_sequences:'Inspect model chains, sequences, residue numbers and atom names before selecting.', Get_protein_annotations:'Retrieve the model protein UniProt annotations and residue evidence.', Get_model_context:'Get the current model context; section all returns all data.', Get_current_selection:'Get the current model selection.', List_binding_sites:'List model-derived binding sites.', Get_binding_site:'Get the model-derived contacts and properties of a site by exact ID.', Select_model_entity:'Select a model atom, residue, chain or identical molecules. Inspect chain sequences first.', Select_model_residues:'Select multiple residues on model chains; inspect chain sequences first.', Edit_animation:'Edit the model animation from a detailed description.'
+    };
+    aiTools.push(...modellerToolNames.map(name => ({type:'function',function:{name,description:modelDescriptions[name],parameters:{type:'object',properties:modelToolSchemas[name]}}})),
+        {type:'function',function:{name:'Build_protein_model',description:'Build a model from one or more reference PDB IDs and switch to the embedded protein modeller view. First use Search_RCSB_PDB to find suitable structures in RCSB PDB, and Get_PDB_reference_info to inspect candidate titles, protein composition, chains and species before selecting appropriate references. Text mentions alone do not establish complex membership. The modeller automatically discovers UniProt IDs via PDBe SIFTS; unresolved mappings pause the build for review. Returns the model context when ready, or a failure/pending status.',parameters:{type:'object',properties:{pdb_ids:{type:'array',items:{type:'string'},minItems:1,description:'Reference PDB IDs found and inspected using Search_RCSB_PDB and Get_PDB_reference_info.'}},required:['pdb_ids'],additionalProperties:false}}},
+        {type:'function',function:{name:'Search_RCSB_PDB',description:'Search RCSB PDB using concise terms; returns up to 25 structures with titles and protein mappings. An empty result is not proof that no suitable structure exists; retry with fewer terms and synonyms.',parameters:{type:'object',properties:{query:{type:'string'}},required:['query']}}},
+        {type:'function',function:{name:'Get_PDB_reference_info',description:'Look up PDB IDs using modeller reference-search metadata and mappings. Returns chain sequence lengths, not the chain sequences; unavailable lengths are null.',parameters:{type:'object',properties:{pdb_ids:{type:'array',items:{type:'string'}}},required:['pdb_ids']}}},
+        {type:'function',function:{name:'View_structures',description:'Switch to Structures and return a paginated JSON list of displayed structure cards. Optional search filters the Structures view with the same matching rules; omit search to retain the current filter.',parameters:{type:'object',properties:{search:{type:'string'},limit:{type:'integer',minimum:1,maximum:100},offset:{type:'integer',minimum:0}}}}});
+    aiTools.push({type:'function',function:{name:'List_saved_protein_models',description:'List previously saved protein models in the currently opened session folder. Returns model folder names and generated protein complex titles without loading model data.',parameters:{type:'object',properties:{}}}},
+        {type:'function',function:{name:'Load_saved_protein_model',description:'Load a previously saved protein model from the current session folder and switch to the Protein modeller view. Use List_saved_protein_models first and provide the exact name.',parameters:{type:'object',properties:{name:{type:'string'}},required:['name']}}});
     const aiSearchToolsDefinition = {
         type: 'function',
         function: {
@@ -1201,7 +1225,7 @@ function drawChevronCanvasLabel(context, label, x, y) {
 
     function aiGetNetworkPromptContext() {
         if (typeof isBuilding !== 'undefined' && isBuilding) return '\n\nThe network is currently building. Wait for it to finish before analysing it.';
-        return typeof nodes !== 'undefined' && nodes.length ? '' : '\n\nThe network has not been built. Use Search_tools to load Build_network and then call Build_network before analysing the network. If no interaction file is loaded, ask the user to upload one first.';
+        return typeof nodes !== 'undefined' && nodes.length ? `\n\nThe current network is built and contains ${nodes.length} nodes. This current state supersedes earlier chat messages about missing files or an unbuilt network. For structures associated with this dataset, use View_structures; its cards are not necessarily a complete list of every PDB entry for the species. Use Search_RCSB_PDB for broader RCSB searches.` : '\n\nThe network has not been built. Use Search_tools to load Build_network and then call Build_network before analysing the network. If no interaction file is loaded, ask the user to upload one first.';
     }
 
     function aiLinkRecord(link) {
@@ -3881,7 +3905,25 @@ function drawChevronCanvasLabel(context, label, x, y) {
     }
     function aiDecodeFreeToolMessage(message, availableTools) {
         const raw = String(message?.content || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
-        let result; try { result = JSON.parse(raw); } catch { return message; }
+        let result;
+        try { result = JSON.parse(raw); }
+        catch {
+            // Some models append extra closing delimiters to an otherwise complete
+            // tool request. Only discard unmatched closers after the entire root
+            // object; never repair text inside the request or execute partial JSON.
+            let depth=0, inString=false, escaped=false, end=-1;
+            for (let i=0;i<raw.length;i++) {
+                const character=raw[i];
+                if (inString) { if (escaped) escaped=false; else if (character==='\\') escaped=true; else if (character==='"') inString=false; continue; }
+                if (character==='"') { inString=true; continue; }
+                if (character==='{' || character==='[') depth++;
+                else if (character==='}' || character===']') { if (--depth===0) { end=i+1; break; } if (depth<0) break; }
+            }
+            if (end<0 || !/^[\s}\]]+$/.test(raw.slice(end))) return message;
+            try { result=JSON.parse(raw.slice(0,end)); } catch { return message; }
+            // Only repair tool requests, never ordinary JSON answers.
+            if (!(typeof result?.tool==='string' || Array.isArray(result?.toolRequests))) return message;
+        }
         const requests = typeof result?.tool === 'string'
             ? [{name: result.tool, arguments: result.arguments ?? {}}]
             : Array.isArray(result?.toolRequests) ? result.toolRequests : null;
@@ -5609,7 +5651,7 @@ function drawChevronCanvasLabel(context, label, x, y) {
     //This function executes AI tools - takes a tool name and arguments, performs the corresponding action, and returns the result
     function aiNormalizeToolResponse(toolName, value) {
         if (value && typeof value === 'object' && !Array.isArray(value)) {
-            const status = ['success', 'warning', 'error'].includes(value.status) ? value.status : 'success';
+            const status = ['success', 'warning', 'error', 'pending', 'loading'].includes(value.status) ? value.status : 'success';
             return { ...value, status, message: typeof value.message === 'string' ? value.message : `${toolName} ${status === 'success' ? 'completed.' : status === 'warning' ? 'returned a warning.' : 'failed.'}` };
         }
         if (typeof value === 'string') {
@@ -5808,6 +5850,10 @@ function drawChevronCanvasLabel(context, label, x, y) {
                 return 'Error: Invalid Math';
             }
         }
+        if (toolName === 'List_saved_protein_models') { await refreshSessionProteinModels(); return {status:'success',session_folder_open:!!openedSessionDirectory || !!pickedSessionProteinModels.length,models:sessionProteinModels.map(({name,title})=>({name,title:title||null}))}; }
+        if (toolName === 'Load_saved_protein_model') { try { return await openSessionProteinModel(String(args.name||'')); } catch(error) {return {status:'error',message:error.message};} }
+        if (toolName === 'View_structures') return aiViewStructures(args);
+        if (toolName === 'Build_protein_model' || toolName === 'Search_RCSB_PDB' || toolName === 'Get_PDB_reference_info' || modellerToolNames.includes(toolName)) return aiModellerTool(toolName, args);
         if (toolName === 'Search_and_select') return aiSearchAndSelect(args.query, args.scope || 'all', { actor: 'AI' }, args);
         if (toolName === 'View_RCSB_PDB_info') return aiViewRcsbPdbInfo(args);
         if (toolName === 'View_enrichment_terms') return aiViewEnrichmentTerms(args);
@@ -14410,6 +14456,10 @@ fn computeMain(@builtin(global_invocation_id) gid: vec3<u32>) {
     window.connectedSessionFolders = connectedSessionFolders;
     var activeSessionFolderName = window.activeSessionFolderName || '';
     window.activeSessionFolderName = activeSessionFolderName;
+    let openedSessionDirectory = null;
+    let sessionProteinModels = [];
+    let pickedSessionProteinModels = [];
+    let proteinModelSaveInProgress = false;
     var sessionNamePromptPending = false;
     var pendingRecentSessionAfterSave = null;
     var pendingRecentSessionConfirmation = null;
@@ -14582,6 +14632,11 @@ fn computeMain(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     function clearSessionAppData() {
+        proteinComplexStructuresSessionRevision++;
+        structuresSessionNeedsResume = false;
+        proteinComplexStructuresMetadataById.clear();
+        proteinComplexStructureImages.clear();
+        proteinComplexStructuresPinnedPdbIds.clear();
         aiLastScreenshot = null;
         savedGuides.clear();
         currentGuide = null;
@@ -14649,6 +14704,9 @@ fn computeMain(@builtin(global_invocation_id) gid: vec3<u32>) {
         pendingSessionRestore = false;
         sessionRestoreAppliedSignature = '';
         activeSessionFolderName = '';
+        openedSessionDirectory = null;
+        sessionProteinModels = [];
+        pickedSessionProteinModels = [];
         window.activeSessionFolderName = activeSessionFolderName;
 
         const startButton = document.getElementById('startBtn');
@@ -15080,6 +15138,8 @@ fn computeMain(@builtin(global_invocation_id) gid: vec3<u32>) {
             }
         }
         sessionRestoreAppliedSignature = signature;
+        if (structuresSessionNeedsResume) { structuresSessionNeedsResume = false; void resumeStructuresSessionFetch(); }
+        refreshProteinComplexStructuresViewIfOpen();
         return true;
     }
 
@@ -15096,7 +15156,7 @@ fn computeMain(@builtin(global_invocation_id) gid: vec3<u32>) {
         const files = [];
         if (choices.uploadedFiles) {
             Object.entries(uploadedInteractionFiles || {}).forEach(([name, text]) => files.push([name, text, 'text/plain;charset=utf-8;']));
-            Object.entries(uploadedAccessoryFiles || {}).filter(([name]) => !isPythonVariablesSessionFile(name)).forEach(([name, text]) => files.push([name, window.StringScapeGenome?.file(name) || text, window.StringScapeGenome?.has(name) ? 'application/octet-stream' : 'text/plain;charset=utf-8;']));
+            Object.entries(uploadedAccessoryFiles || {}).filter(([name]) => !isPythonVariablesSessionFile(name) && name !== structuresSessionFileName).forEach(([name, text]) => files.push([name, window.StringScapeGenome?.file(name) || text, window.StringScapeGenome?.has(name) ? 'application/octet-stream' : 'text/plain;charset=utf-8;']));
         }
         if (choices.pythonVariables) {
             files.push(['python_variables.json', JSON.stringify(collectPythonVariablesForSession(), null, 2), 'application/json;charset=utf-8;']);
@@ -15126,6 +15186,13 @@ fn computeMain(@builtin(global_invocation_id) gid: vec3<u32>) {
             const text = collectChangedSessionSettings();
             files.push(['changed_settings.txt', (text ? text + '\n' : ''), 'text/plain;charset=utf-8;']);
         }
+        const structureIds = new Set(getProteinComplexStructureEntries().map(entry => entry.pdbId));
+        files.push([structuresSessionFileName, JSON.stringify({
+            format: 'StringScape structures dashboard', version: 1,
+            metadata: Array.from(proteinComplexStructuresMetadataById.entries()).filter(([id]) => structureIds.has(id)),
+            images: Array.from(proteinComplexStructureImages.entries()).filter(([id]) => structureIds.has(id)),
+            pinned: Array.from(proteinComplexStructuresPinnedPdbIds).filter(id => structureIds.has(id))
+        }), 'application/json;charset=utf-8;']);
         return files;
     }
 
@@ -15487,7 +15554,7 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
     }
 
     async function openRecentSession(session) {
-        if (!await ensureFolderPermission(session.handle, 'read')) return;
+        if (!await ensureFolderPermission(session.handle, 'readwrite')) return;
         const files = [];
         for await (const [name, handle] of session.handle.entries()) {
             if (handle.kind !== 'file') continue;
@@ -15498,6 +15565,11 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
             clearSessionAppData();
             await processOpenFiles(files);
             await applyUploadedSessionFiles();
+            openedSessionDirectory = session.handle;
+            document.querySelectorAll('.protein-complex-homology-host iframe').forEach(frame=>{frame.savedProteinModelGeneration=frame.contentWindow?.getComplexAiState?.().generation;});
+            activeSessionFolderName = session.name;
+            window.activeSessionFolderName = session.name;
+            await refreshSessionProteinModels();
         } catch (error) {
             console.error('Recent session loading failed', error);
             alert(`Could not open recent session ${session.name}.`);
@@ -15544,7 +15616,9 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
         openFolderButton.onclick = event => {
             event.stopPropagation();
             menu.classList.remove('open');
-            document.getElementById('sessionFolderInput')?.click();
+            if (window.showDirectoryPicker) {
+                void (async()=>{try { const handle=await window.showDirectoryPicker({mode:'readwrite'}); await openRecentSession({name:handle.name,handle}); } catch(error) {if(error.name!=='AbortError') alert(`Could not open session folder: ${error.message}`);}})();
+            } else document.getElementById('sessionFolderInput')?.click();
         };
         menu.append(openFolderButton);
 
@@ -15614,7 +15688,7 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
             ...Object.keys(uploadedEmbeddingFiles),
             ...Array.from(pendingUploadedFileNames).filter(name => !isInteractionFileName(name))
         ])];
-        if (!interactionNames.length && !accessoryNames.length) {
+        if (!interactionNames.length && !accessoryNames.length && !sessionProteinModels.length) {
             const empty = document.createElement('span');
             empty.className = 'uploaded-file-list-empty';
             empty.textContent = 'No files uploaded';
@@ -15656,6 +15730,13 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
         };
         appendGroup('Interaction files', interactionNames, removeInteractionUpload);
         appendGroup('Accessory files', accessoryNames, removeAccessoryUpload);
+        if (sessionProteinModels.length) {
+            const heading=document.createElement('span'); heading.className='uploaded-file-group-heading'; heading.textContent='Protein models'; itemsWrap.appendChild(heading);
+            for (const model of sessionProteinModels) {
+                const button=document.createElement('button'); button.type='button'; button.className='uploaded-file-chip'; button.textContent=model.name; button.title='Open protein model';
+                button.onclick=()=>void openSessionProteinModel(model.name).catch(error=>alert(`Could not open protein model: ${error.message}`)); itemsWrap.appendChild(button);
+            }
+        }
     }
 
     document.addEventListener('click', event => {
@@ -22428,6 +22509,7 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
             return fetchProteinComplexStructuresMetadata(cleanIds);
         }
 
+        const sessionRevision = proteinComplexStructuresSessionRevision;
         proteinComplexStructuresLoadPromise = (async () => {
             try {
                 const batches = chunkArray(missingIds, 80);
@@ -22449,6 +22531,7 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
                     if (payload?.errors?.length || !Array.isArray(payload?.data?.entries)) {
                         throw new Error(payload?.errors?.map(error => error.message).filter(Boolean).join('; ') || 'Invalid RCSB response');
                     }
+                    if (sessionRevision !== proteinComplexStructuresSessionRevision) return proteinComplexStructuresMetadataById;
                     const entries = Array.isArray(payload?.data?.entries) ? payload.data.entries : [];
                     entries.forEach(entry => {
                         const pdbId = String(entry?.rcsb_id || '').trim().toUpperCase();
@@ -22468,6 +22551,7 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
                     });
                 }
 
+                void cacheStructureImages(cleanIds);
                 return proteinComplexStructuresMetadataById;
             } finally {
                 proteinComplexStructuresLoadPromise = null;
@@ -22475,6 +22559,43 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
         })();
 
         return proteinComplexStructuresLoadPromise;
+    }
+
+    async function cacheStructureImages(ids) {
+        const revision = proteinComplexStructuresSessionRevision;
+        const pending = ids.filter(id => proteinComplexStructuresMetadataById.has(id) && !proteinComplexStructureImages.has(id));
+        async function worker() {
+            while (pending.length && revision === proteinComplexStructuresSessionRevision) {
+                const id = pending.shift();
+                try {
+                    const response = await fetch(`https://cdn.rcsb.org/images/structures/${id.toLowerCase()}_assembly-1.jpeg`);
+                    if (!response.ok) continue;
+                    const blob = await response.blob();
+                    if (!blob.type.startsWith('image/')) continue;
+                    const data = await new Promise((resolve, reject) => {
+                        const reader = new FileReader();
+                        reader.onload = () => resolve(reader.result);
+                        reader.onerror = () => reject(reader.error);
+                        reader.readAsDataURL(blob);
+                    });
+                    if (revision === proteinComplexStructuresSessionRevision) proteinComplexStructureImages.set(id, data);
+                } catch (error) { console.warn(`Could not cache structure image ${id}`, error); }
+            }
+        }
+        await Promise.all(Array.from({ length: Math.min(4, pending.length) }, worker));
+    }
+
+    async function resumeStructuresSessionFetch() {
+        const revision = proteinComplexStructuresSessionRevision;
+        const ids = getProteinComplexStructureEntries().map(entry => entry.pdbId);
+        void cacheStructureImages(ids);
+        for (const batch of chunkArray(ids.filter(id => !proteinComplexStructuresMetadataById.has(id)), 80)) {
+            if (revision !== proteinComplexStructuresSessionRevision) return;
+            try { await fetchProteinComplexStructuresMetadata(batch); }
+            catch (error) { console.warn('Could not resume structure metadata fetch', error); break; }
+            if (revision !== proteinComplexStructuresSessionRevision) return;
+            refreshProteinComplexStructuresViewIfOpen();
+        }
     }
 
     function getProteinComplexStructureModelInfo(pdbId) {
@@ -22670,10 +22791,10 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
         if (!frame) {
             frame = document.createElement('iframe');
             frame.title = 'Protein modeller';
-            frame.src = '../protein_modeller/index.html?stringscape=1';
+            frame.src = '../protein_modeller/index.html?stringscape=1&bridge=20261127-session-buffers';
             frame.style.cssText = 'display:block;width:100%;height:100%;border:0';
             host.replaceChildren(frame);
-            const syncTimer = setInterval(() => { if (!frame.isConnected) clearInterval(syncTimer); else syncEmbeddedModellers(); }, 1000);
+            const syncTimer = setInterval(() => { if (!frame.isConnected) clearInterval(syncTimer); else { syncEmbeddedModellers(); void maybeSaveSessionProteinModel(frame); } }, 1000);
             frame.addEventListener('load', () => {
                 const initialise = () => {
                     if (!frame.isConnected) return;
@@ -22698,6 +22819,143 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
         syncEmbeddedModellers();
         if (pane === 'secondary') switchSecondaryView('Protein modeller');
         else switchView('Protein modeller');
+    }
+
+    async function refreshSessionProteinModels() {
+        const directory=openedSessionDirectory; const models=directory?[]:pickedSessionProteinModels.slice();
+        if (directory) try {
+            const root=await directory.getDirectoryHandle('Protein_models');
+            for await (const [name, handle] of root.entries()) if (handle.kind==='directory') {
+                try { await handle.getFileHandle('result.json'); await handle.getFileHandle('session.json'); }
+                catch(error) { if(error.name==='NotFoundError') continue; throw error; }
+                let title=null;
+                try { const file=await (await handle.getFileHandle('model-title.json')).getFile(); const data=JSON.parse(await file.text()); if(typeof data.title==='string')title=data.title; }
+                catch(error) { if(error.name!=='NotFoundError') console.warn('Could not read protein model title',error); }
+                models.push({name,handle,title});
+            }
+        } catch(error) { if(error.name!=='NotFoundError') console.warn('Could not list protein models',error); }
+        if (directory!==openedSessionDirectory) return;
+        sessionProteinModels=models.sort((a,b)=>a.name.localeCompare(b.name)); renderOpenFilesList();
+    }
+
+    async function openSessionProteinModel(name) {
+        const model=sessionProteinModels.find(item=>item.name===name);
+        if (!model) throw Error('Protein model not found in the current session.');
+        openProteinModeller(); const frame=document.querySelector('#protein-modeller-view iframe');
+        const deadline=Date.now()+30000;
+        while ((!frame.contentWindow?.stringScapeReady || !frame.contentWindow?.batchBridge) && Date.now()<deadline) await new Promise(resolve=>setTimeout(resolve,100));
+        const win=frame.contentWindow;
+        if (!win?.batchBridge || !win.SessionPack) throw Error('The embedded modeller is unavailable.');
+        frame.loadingSessionProteinModel=true;
+        try {
+            const session=await win.SessionPack.loadFolder(model.handle);
+            await win.batchBridge.restore(session);
+            frame.savedProteinModelGeneration=win.getComplexAiState().generation;
+        } finally { frame.loadingSessionProteinModel=false; }
+        return {status:'success',name,message:'Protein model loaded in the modeller view.'};
+    }
+
+    async function maybeSaveSessionProteinModel(frame) {
+        const directory=openedSessionDirectory, win=frame.contentWindow;
+        if (!directory || proteinModelSaveInProgress || frame.loadingSessionProteinModel || !win?.batchBridge || !win?.SessionPack) return;
+        const state=win.getComplexAiState?.();
+        if (!state?.ready || !state.hasSubunits || state.generation===frame.savedProteinModelGeneration || win.batchViewOnlySession) return;
+        proteinModelSaveInProgress=true; const generation=state.generation;
+        try {
+            if (await directory.queryPermission?.({mode:'readwrite'})!=='granted') throw Error('Write permission for the session folder is unavailable.');
+            const titleRequest=win.ensureEmbeddedComplexTitle?.() || Promise.resolve(null);
+            const result=await win.batchBridge.captureResult({saveMode:'most'});
+            const title=await Promise.race([titleRequest,new Promise(resolve=>setTimeout(()=>resolve(null),90000))]);
+            if (openedSessionDirectory!==directory || win.getComplexAiState().generation!==generation) return;
+            const root=await directory.getDirectoryHandle('Protein_models',{create:true});
+            const label=(win.document.getElementById('referenceSearchInput')?.value || win.document.getElementById('pdbInput1')?.value || 'Protein model').trim().replace(/[\\/:*?"<>|\x00-\x1f]/g,' ').replace(/\s+/g,' ').slice(0,70) || 'Protein model';
+            const safeTitle=typeof title==='string'?title.replace(/[\\/:*?"<>|\x00-\x1f]/g,' ').replace(/\s+/g,' ').trim().slice(0,70):'';
+            const name=`${safeTitle ? safeTitle+' - ' : ''}${label} ${new Date().toISOString().replace(/[:.]/g,'-')}`;
+            const target=await root.getDirectoryHandle(name,{create:true});
+            const write=async (filename,data)=>{const file=await target.getFileHandle(filename,{create:true}); const output=await file.createWritable(); try{await output.write(data);await output.close();}catch(error){await output.abort();throw error;}};
+            const {binaryFiles,attachments,...metadata}=result.session, {pack,parts}=win.SessionPack.build(binaryFiles,false);
+            if(pack){await win.SessionPack.writePacked(target,pack,parts);metadata.bufferPack=pack;}
+            for(const [filename,data] of Object.entries(attachments)) await write(filename,data);
+            await write('session.json',JSON.stringify(metadata));
+            await write('model.cif',result.model);
+            if(result.image) {
+                await write('image.png',await (await fetch(result.image)).blob());
+                const image=new Image(); image.src=result.image; await image.decode();
+                const canvas=document.createElement('canvas'); canvas.width=240; canvas.height=180; canvas.getContext('2d').drawImage(image,0,0,240,180);
+                const thumbnail=await new Promise((resolve,reject)=>canvas.toBlob(blob=>blob?resolve(blob):reject(Error('Could not generate thumbnail.')),'image/png'));
+                await write('thumbnail.png',thumbnail);
+            }
+            await write('model-title.json',JSON.stringify({title:safeTitle||null}));
+            await write('result.json',JSON.stringify({name,title:safeTitle||null,completedAt:new Date().toISOString(),saveMode:'most',scores:result.scores,proteinSources:result.proteinSources,residues:result.residues,settings:result.settings,inputs:{description:win.document.getElementById('referenceSearchInput').value,pdb_ids:win.document.getElementById('pdbInput1').value,uniprot_ids:win.document.getElementById('pdbInput2').value}}));
+            frame.savedProteinModelGeneration=generation; await refreshSessionProteinModels();
+        } catch(error) {
+            frame.savedProteinModelGeneration=generation;
+            console.error('Could not save protein model to session folder',error);
+            alert(`Could not save the protein model to the session folder: ${error.message}`);
+        } finally {proteinModelSaveInProgress=false;}
+    }
+
+    async function aiModellerTool(name, args) {
+        if (name === 'Build_protein_model') {
+            if (Object.keys(args).some(key=>key!=='pdb_ids')) return {status:'error',message:'Build_protein_model accepts only pdb_ids.'};
+            if (!Array.isArray(args.pdb_ids) || !args.pdb_ids.length || args.pdb_ids.some(id=>typeof id!=='string' || !/^[0-9][A-Z0-9]{3}$/.test(id.trim().toUpperCase()))) return {status:'error',message:'Provide at least one valid PDB ID in pdb_ids.'};
+        }
+        let frame = document.querySelector('#protein-modeller-view iframe');
+        if (name === 'Build_protein_model') {
+            openProteinModeller();
+            frame = document.querySelector('#protein-modeller-view iframe');
+        } else if (!frame) {
+            // Reference lookups need the same metadata implementation but do not change views.
+            if (modellerToolNames.includes(name)) return {status:'error', message:'Open or build a model in the protein modeller first.'};
+            const previousView=currentViewId;
+            openProteinModeller();
+            frame=document.querySelector('#protein-modeller-view iframe');
+            switchView(previousView);
+        }
+        const capability = name === 'Build_protein_model' ? 'submitModel' : name === 'Search_RCSB_PDB' ? 'searchPdb' : name === 'Get_PDB_reference_info' ? 'inspectPdb' : null;
+        const ready = win => Boolean(win?.stringScapeReady && (capability ? typeof win.StringScapeEmbed?.[capability] === 'function' : typeof win.StringScapeModelTools?.execute === 'function'));
+        const deadline=Date.now()+30000;
+        while (!ready(frame.contentWindow) && Date.now()<deadline) await new Promise(resolve=>setTimeout(resolve,100));
+        const win=frame.contentWindow;
+        if (!ready(win)) {
+            const detail = !win?.stringScapeReady ? 'The modeller did not signal that initialization completed.' : capability ? `The modeller did not expose ${capability}; a stale or incomplete script may have loaded.` : 'The modeller did not expose its model tools; a stale or incomplete script may have loaded.';
+            return {status:'error',message:`The embedded modeller is unavailable. ${detail} Reload the application and check the browser console if the problem persists.`};
+        }
+        try {
+            if (name==='Build_protein_model') {
+                syncEmbeddedModellers();
+                const ids=Array.isArray(args.pdb_ids)?args.pdb_ids.map(id=>String(id).trim().toUpperCase()):[];
+                if (ids.some(id=>!/^[0-9][A-Z0-9]{3}$/.test(id))) return {status:'error',message:'Invalid PDB ID.'};
+                return await win.StringScapeEmbed.submitModel({pdbIds:ids});
+            }
+            if (name==='Search_RCSB_PDB') { const query=String(args.query||''), results=await win.StringScapeEmbed.searchPdb(query); return {query,results,...(!results.length?{message:'No matches for this search. Try fewer terms or synonyms; this does not mean no suitable PDB exists.'}:{})}; }
+            if (name==='Get_PDB_reference_info') {
+                const ids=Array.isArray(args.pdb_ids)?args.pdb_ids.map(id=>String(id).trim().toUpperCase()):[];
+                if (!ids.length || ids.some(id=>!/^[0-9][A-Z0-9]{3}$/.test(id))) return {status:'error',message:'Provide valid PDB IDs.'};
+                const results=await win.StringScapeEmbed.inspectPdb(ids);
+                return {results:results.map(hit=>({ ...hit, ...(hit.mapping ? {mapping:{...hit.mapping,records:(hit.mapping.records||[]).map(record=>{
+                    const {sequence,...metadata}=record;
+                    return {...metadata,sequence_length:typeof sequence==='string' && sequence.length ? sequence.replace(/\s/g,'').length : null};
+                })}} : {}) }))};
+            }
+            return await win.StringScapeModelTools.execute(name,args);
+        } catch(error) {return {status:'error',message:error.message};}
+    }
+
+    async function aiViewStructures(args = {}) {
+        const view=ensureProteinComplexStructuresView();
+        if (args.search !== undefined) view.structuresState.searchQuery=String(args.search);
+        switchView('Protein Complex Structures');
+        const deadline=Date.now()+60000;
+        while (view.structuresState.loading && Date.now()<deadline) await new Promise(resolve=>setTimeout(resolve,100));
+        const input=view.querySelector('.structures-search input');
+        if (input) input.value=view.structuresState.searchQuery;
+        applyProteinComplexStructuresSearchFilter(view);
+        const cards=Array.from(view.querySelectorAll('.protein-complex-card:not(.skeleton)')).filter(card=>card.style.display!=='none');
+        if (/^[0-9][a-z0-9]{3}$/i.test(view.structuresState.searchQuery.trim())) cards.sort((a,b)=>(b.dataset.matchReason==='pdb_id')-(a.dataset.matchReason==='pdb_id'));
+        const offset=Math.max(0,Math.floor(Number(args.offset)||0)), limit=Math.max(1,Math.min(100,Math.floor(Number(args.limit)||20)));
+        const entries=cards.slice(offset,offset+limit).map(card=>({pdb_id:card.querySelector('.protein-complex-pdb-list')?.textContent?.trim()||'',title:card.querySelector('.protein-complex-name')?.textContent?.trim()||'',species:card.querySelector('.protein-complex-meta')?.textContent?.replace(/^Species of origin/,'').trim()||'',proteins:Array.from(card.querySelectorAll('.protein-complex-protein-list .protein-complex-pill'),el=>el.textContent),pinned:card.querySelector('.protein-complex-pin-btn')?.getAttribute('aria-pressed')==='true',match_reason:card.dataset.matchReason||null}));
+        return {status:view.structuresState.loading?'loading':'success',search:view.structuresState.searchQuery,total:cards.length,offset,limit,next_offset:offset+entries.length<cards.length?offset+entries.length:null,entries};
     }
 
     function ensureProteinComplexStructuresView(pane = 'primary') {
@@ -22766,7 +23024,7 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
         preview.decoding = 'async';
         preview.src = proteinComplexStructuresPlaceholderSrc;
         preview.dataset.pdbId = entry.pdbId;
-        preview.dataset.src = `https://cdn.rcsb.org/images/structures/${String(entry.pdbId || '').toLowerCase()}_assembly-1.jpeg`;
+        preview.dataset.src = proteinComplexStructureImages.get(entry.pdbId) || `https://cdn.rcsb.org/images/structures/${String(entry.pdbId || '').toLowerCase()}_assembly-1.jpeg`;
         preview.addEventListener('error', () => {
             if (preview.dataset.fallbackApplied === 'true') return;
             preview.dataset.fallbackApplied = 'true';
@@ -22899,12 +23157,18 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
         cards.forEach(card => {
             const text = String(card.dataset.searchText || '').toLowerCase();
             const proteinMatch = (card.proteinNodeIds || []).some(id => (annotationIndex.get(id) || '').includes(query));
-            const visible = !query || text.includes(query) || proteinMatch;
+            const exactPdb = card.querySelector('.protein-complex-pdb-list')?.textContent?.trim().toLowerCase() === query;
+            const directText = String(card.dataset.directSearchText || '').includes(query);
+            card.dataset.matchReason = !query ? '' : exactPdb ? 'pdb_id' : directText ? 'card_metadata' : (text.includes(query) || proteinMatch) ? 'associated_protein' : '';
+            const visible = !query || Boolean(card.dataset.matchReason);
             const item = card.closest('.protein-complex-card-item') || card;
             item.style.display = visible ? '' : 'none';
             card.style.display = visible ? '' : 'none';
         });
 
+        if (/^[0-9][a-z0-9]{3}$/.test(query)) for (const card of cards) {
+            if (card.dataset.matchReason==='pdb_id') { const item=card.closest('.protein-complex-card-item'); if (item?.parentElement) item.parentElement.prepend(item); }
+        }
         view.querySelectorAll('.structures-section').forEach(section => {
             const cardsVisible = Array.from(section.querySelectorAll('.protein-complex-card:not(.skeleton)'))
                 .some(card => card.style.display !== 'none');
@@ -23289,6 +23553,7 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
             });
             cardsById.set(record.pdbId, card);
             card.querySelector('.protein-complex-card').dataset.searchText = searchText;
+            card.querySelector('.protein-complex-card').dataset.directSearchText = [titleText, speciesLabel, record.pdbId].join(' ').toLowerCase();
             card.querySelector('.protein-complex-card').proteinNodeIds = record.nodeIds;
             if (isPinned) pinnedCards.push(card);
             else if (isThisSpecies) thisSpeciesCards.push(card);
@@ -30490,7 +30755,25 @@ Motility without chemotaxis => (flagell* OR cili* OR motility OR motile) AND NOT
     window.processAccessoryFiles = processAccessoryFiles;
 
     async function processOpenFiles(files) {
-        const targetFiles = Array.from(files || []);
+        const incomingFiles = Array.from(files || []);
+        const snapshot = incomingFiles.find(file => file.name === structuresSessionFileName);
+        if (snapshot) {
+            try {
+                const data = JSON.parse(await snapshot.text());
+                if (data.format === 'StringScape structures dashboard' && data.version === 1) {
+                    proteinComplexStructuresSessionRevision++;
+                    structuresSessionNeedsResume = true;
+                    sessionRestoreAppliedSignature = '';
+                    proteinComplexStructuresMetadataById.clear();
+                    proteinComplexStructureImages.clear();
+                    proteinComplexStructuresPinnedPdbIds.clear();
+                    for (const [id, meta] of data.metadata || []) if (/^[0-9A-Z]{4}$/.test(id) && meta && Array.isArray(meta.species)) proteinComplexStructuresMetadataById.set(id, meta);
+                    for (const [id, image] of data.images || []) if (/^[0-9A-Z]{4}$/.test(id) && typeof image === 'string' && /^data:image\/(?:jpeg|png|webp);base64,/i.test(image)) proteinComplexStructureImages.set(id, image);
+                    for (const id of data.pinned || []) if (/^[0-9A-Z]{4}$/.test(id)) proteinComplexStructuresPinnedPdbIds.add(id);
+                }
+            } catch (error) { console.warn('Could not restore structures dashboard', error); }
+        }
+        const targetFiles = incomingFiles.filter(file => file !== snapshot);
         if (!targetFiles.length) return;
         targetFiles.forEach(file => pendingUploadedFileNames.add(stripGzipSuffix(file.name)));
         updateUploadedListsUI();
@@ -30628,7 +30911,16 @@ Motility without chemotaxis => (flagell* OR cili* OR motility OR motile) AND NOT
     //};
 
     document.getElementById('sessionFolderInput').onchange = async (e) => {
-        const folderFiles = Array.from(e.target.files || []);
+        const selectedFiles = Array.from(e.target.files || []);
+        const groups=new Map();
+        for(const file of selectedFiles) {
+            const parts=String(file.webkitRelativePath||'').split('/');
+            const index=parts.findIndex(part=>part.toLowerCase()==='protein_models');
+            if(index<0 || parts.length!==index+3) continue;
+            if(!groups.has(parts[index+1])) groups.set(parts[index+1],new Map());
+            groups.get(parts[index+1]).set(parts[index+2],file);
+        }
+        const folderFiles = selectedFiles.filter(file => !String(file.webkitRelativePath || '').split('/').some(part => part.toLowerCase() === 'protein_models'));
         if (!folderFiles.length) return;
 
         const linkFiles = folderFiles.filter(file => classifyUploadedFile(file) === 'interaction');
@@ -30636,6 +30928,10 @@ Motility without chemotaxis => (flagell* OR cili* OR motility OR motile) AND NOT
         await processOpenFiles(folderFiles);
 
         try { await applyUploadedSessionFiles(); } catch (e) { console.warn('applyUploadedSessionFiles failed', e); }
+        openedSessionDirectory=null;
+        pickedSessionProteinModels=Array.from(groups,([name,files])=>({name,handle:{async getFileHandle(filename){const file=files.get(filename);if(!file)throw new DOMException('File not found','NotFoundError');return {async getFile(){return file;}};}}})).filter(({name})=>groups.get(name).has('session.json')&&groups.get(name).has('result.json'));
+        await Promise.all(pickedSessionProteinModels.map(async model=>{try {const file=groups.get(model.name).get('model-title.json');if(file){const data=JSON.parse(await file.text());model.title=typeof data.title==='string'?data.title:null;}}catch(error){console.warn('Could not read protein model title',error);}}));
+        await refreshSessionProteinModels();
 
         if (linkFiles.length === 0) {
             alert('No files with "link" in the filename were found in this folder. Interaction data was not loaded.');
@@ -30779,7 +31075,6 @@ Motility without chemotaxis => (flagell* OR cili* OR motility OR motile) AND NOT
     document.getElementById('split-view-btn')?.addEventListener('click', () => {
         setSplitView(!splitViewOpen);
     });
-    const splitViewButton = document.getElementById('split-view-btn');
     const rightPanel = document.getElementById('right-panel');
     const lowerStack = document.getElementById('right-lower-stack');
     if (lowerStack && typeof ResizeObserver === 'function') {
@@ -30793,8 +31088,9 @@ Motility without chemotaxis => (flagell* OR cili* OR motility OR motile) AND NOT
         window.addEventListener('resize', updateRightPanelClearance);
         updateRightPanelClearance();
     }
-    if (splitViewButton && rightPanel && splitViewButton.parentElement !== rightPanel) {
-        rightPanel.appendChild(splitViewButton);
+    const desktopConnectionControls = document.getElementById('desktop-connection-controls');
+    if (desktopConnectionControls && rightPanel && desktopConnectionControls.parentElement !== rightPanel) {
+        rightPanel.appendChild(desktopConnectionControls);
     }
     document.getElementById('secondary-left-panel-toggle')?.addEventListener('click', () => {
         secondaryPanelMinimized = !secondaryPanelMinimized;
