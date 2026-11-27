@@ -54,6 +54,10 @@ window.batchBridge={
    if(!busy && (!seen||modelBuildStartedAt===null)){idleSince ||= Date.now();if(Date.now()-idleSince>10000)throw Error(document.getElementById('errorMessage')?.textContent||document.getElementById('referenceSequenceSearchStatus')?.textContent||document.getElementById('fetchSiftsStatus')?.textContent||'The modeller could not start this build.');}else idleSince=null;
   }
   if(!seen||readyModelGeneration!==modelBuildGeneration||(!modelBuildCompleted&&preSimulationAnalysisGeneration!==modelBuildGeneration))throw Error('Build did not complete within 30 minutes.');
+  return this.captureResult(options,onStage);
+ },
+ async captureResult(options={},onStage=()=>{}){
+  const stage=async name=>{onStage(name);await new Promise(resolve=>setTimeout(resolve,0));};
   await stage('Waiting for model analyses and annotations');
   const readyDeadline=Date.now()+60000;while(!window.getComplexAiState().ready && Date.now()<readyDeadline)await new Promise(r=>setTimeout(r,250));
   await stage('Loading AlphaFold prediction errors');
