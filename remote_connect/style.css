@@ -229,3 +229,6 @@ header .primary-segments::before, :root[data-theme="light"] header .primary-segm
 #library-close, :root[data-theme="light"] #library-close { border: 0; display: inline-grid; place-items: center; padding: 0; line-height: 1; }
 #library-close i { display: block; line-height: 1; }
 #library-filters button, :root[data-theme="light"] #library-filters button { border-color: transparent; }
+
+#connect-modal #connect-cancel { margin-top: 10px; width: 100%; }
+#connect-modal #connect-cancel[hidden] { display: none; }
