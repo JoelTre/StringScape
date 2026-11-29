@@ -1007,11 +1007,13 @@
             }
             const {chain,mode,referenceAtom,alphaAtom,atom}=linkedSelection;
             const selected=atom||referenceAtom||alphaAtom;
-            const heading=document.createElement('strong');heading.textContent=mode==='model'?'Model':mode==='identical'?'Identical molecules':['HOH','WAT','H2O','DOD'].includes(String(selected?.resName||'').toUpperCase())?`Water · ${displayChainName(chain)}`:mode==='atom'?`${linkedSelection.sourceAtom?.atomName||selected?.atomName||'Atom'} · ${selected?.resName||''} ${selected?.resSeq??''} · ${displayChainName(chain)}`:mode==='chain'?displayChainName(chain):`${selected?.resName||'Atom'} ${selected?.resSeq??''} · ${displayChainName(chain)}`;
+            const referenceName=referenceAtom?.entityName||linkedSelection.res?.atoms1?.[0]?.entityName;
+            const selectionChainName=/^lifeact$/i.test(referenceName||'')?`${referenceName} (${chain})`:displayChainName(chain);
+            const heading=document.createElement('strong');heading.textContent=mode==='model'?'Model':mode==='identical'?'Identical molecules':['HOH','WAT','H2O','DOD'].includes(String(selected?.resName||'').toUpperCase())?`Water · ${selectionChainName}`:mode==='atom'?`${linkedSelection.sourceAtom?.atomName||selected?.atomName||'Atom'} · ${selected?.resName||''} ${selected?.resSeq??''} · ${selectionChainName}`:mode==='chain'?selectionChainName:`${selected?.resName||'Atom'} ${selected?.resSeq??''} · ${selectionChainName}`;
             const detail=document.createElement('div');
             detail.textContent=mode==='model' ? 'Entire homology model' : mode==='identical' ? displayChainName(chain) : mode==='chain'
-                ? `${linkedSelection.res?.entityType==='nucleotide'?'Polynucleotide':linkedSelection.res?.entityType==='other'?'Non-protein molecule':'Protein'} · ${linkedSelection.res?.atoms1.length||linkedSelection.res?.atoms2.length||0} ${linkedSelection.res?.entityType==='other'?'atoms':'residues'}`
-                : `${selected?.entityType==='nucleotide'?'Nucleotide':selected?.entityType==='other'?'Non-protein atom':'Residue'} · ${referenceAtom&&alphaAtom?'Reference PDB & AlphaFold':referenceAtom?'Reference PDB':alphaAtom?'AlphaFold':''}`;
+                ? `${linkedSelection.res?.entityType==='nucleotide'?'Polynucleotide':linkedSelection.res?.entityType==='other'?(linkedSelection.res?.atoms1?.[0]?.entityName||selected?.entityName||'Non-protein molecule'):'Protein'} · ${linkedSelection.res?.atoms1.length||linkedSelection.res?.atoms2.length||0} ${linkedSelection.res?.entityType==='other'?'atoms':'residues'}`
+                : `${selected?.entityType==='nucleotide'?'Nucleotide':selected?.entityType==='other'?(referenceAtom?.entityName||linkedSelection.res?.atoms1?.[0]?.entityName||selected?.entityName||'Non-protein atom'):'Residue'} · ${referenceAtom&&alphaAtom?'Reference PDB & AlphaFold':referenceAtom?'Reference PDB':alphaAtom?'AlphaFold':''}`;
             const headingRow=document.createElement('div');headingRow.className='selection-info-heading';headingRow.append(heading,glowButton);
             box.replaceChildren(headingRow,detail);box.classList.remove('hidden');
             if(additionalSelections.length){const list=document.createElement('div');list.className='mt-1';list.textContent=additionalSelectionSummary(additionalSelections);box.append(list);}
@@ -1939,7 +1941,7 @@
 
 // structureParsing.js start
         const NUCLEOTIDE_CODES={A:'A',C:'C',G:'G',U:'U',T:'T',I:'I',DA:'A',DC:'C',DG:'G',DT:'T',DU:'U',DI:'I',ADE:'A',CYT:'C',GUA:'G',URA:'U',THY:'T',PSU:'U','5MC':'C'};
-        function assembleStructureEntities(records,includeOther=true,title='') {
+        function assembleStructureEntities(records,includeOther=true,title='',ligandChains=new Set(),chainNames=new Map(),componentNames=new Map()) {
             const chains=Object.create(null),allAtoms=[],residues=new Map();
             if(!MemoryData.descriptor(records))records=MemoryData.pack(records);
             const recordDescriptor=MemoryData.descriptor(records),recordTable={length:recordDescriptor.table.length,columns:Object.fromEntries(Object.entries(recordDescriptor.table.columns).map(([key,column])=>[key,{...column}]))},orderedIndices=new Uint32Array(records.length);let orderedOffset=0;
@@ -1956,12 +1958,13 @@
                 const names=group.names;
                 const sugar=names.has("C1'")||names.has('C1*')||names.has("C4'")||names.has('C4*');
                 const peptideBackbone=group.polymerRecord&&names.has('CA')&&names.has('N')&&names.has('C');
-                const type=AA_3TO1[resName]||peptideBackbone?'protein':NUCLEOTIDE_CODES[resName]||sugar?'nucleotide':'other';
+                const ligandChain=ligandChains.has(group.chainId);
+                const type=ligandChain?'other':AA_3TO1[resName]||peptideBackbone?'protein':NUCLEOTIDE_CODES[resName]||sugar?'nucleotide':'other';
                 if(type==='other'&&!includeOther)continue;
                 let chainKey;
                 if(type==='other'){
                     const suffix=`:${resName}${group.resSeq}${group.insertionCode||''}`;
-                    chainKey=group.chainId.endsWith(suffix)?group.chainId:group.chainId+suffix;
+                    chainKey=ligandChain?group.chainId:group.chainId.endsWith(suffix)?group.chainId:group.chainId+suffix;
                 }
                 else {
                     const existing=chainTypes.get(group.chainId);
@@ -1976,7 +1979,7 @@
                         ? sources.find(atom=>atom.atomName==='P')||sources.find(atom=>["C4'",'C4*',"C1'",'C1*'].includes(atom.atomName))||sources[0]
                         : null;
                 const makeEntry=(atom,sourceAtoms)=>({resName, singleChar:type==='protein'?(AA_3TO1[resName]||'X'):type==='nucleotide'?(NUCLEOTIDE_CODES[resName]||'N'):'X',
-                    resSeq:group.resSeq,chainId:chainKey,groupKey:chainKey,entityType:type,polymerPosition:atom.polymerPosition??null,
+                    resSeq:group.resSeq,chainId:chainKey,groupKey:chainKey,entityType:type,entityName:(type==='other'&&!ligandChain?componentNames.get(resName)||chainNames.get(group.chainId):chainNames.get(group.chainId))||null,polymerPosition:atom.polymerPosition??null,
                     x:atom.x,y:atom.y,z:atom.z,plddt:type==='protein'?(atom.bFactor??null):null,sourceAtoms});
                 const entries=type==='other'?sources.map((atom,i)=>makeEntry(atom,MemoryData.list(recordTable,sourceStart+i,1,orderedIndices))):representative?[makeEntry(representative,sources)]:[];
                 if(!entries.length)continue;
@@ -1993,6 +1996,14 @@
         // PDB and mmCIF structure parsers retain polymer residues and reference atom entities.
         function parsePDBCalpha(pdbText,includeOther=true) {
             const records=MemoryData.recordBuilder(['atomName','element','x','y','z','occupancy','insertionCode','resName','chainId','resSeq','bFactor','groupPdb']);
+            const compounds=[...pdbText.matchAll(/^COMPND\s+\d*\s*(.*)$/gm)].map(match=>match[1]).join(' ');
+            const ligandChains=new Set(),chainNames=new Map(),componentNames=new Map();
+            for(const compound of compounds.split(/\bMOL_ID\s*:/i)) {
+                const name=compound.match(/\bMOLECULE\s*:\s*([^;]+);/i)?.[1]?.trim();
+                const chains=compound.match(/\bCHAIN\s*:\s*([^;]+);/i);
+                if(name&&chains)chains[1].split(',').map(chain=>chain.trim()).filter(Boolean).forEach(chain=>{chainNames.set(chain,name);if(/^phalloidin$/i.test(name))ligandChains.add(chain);});
+            }
+            for(const line of pdbText.split('\n'))if(line.startsWith('HETNAM')){const id=line.slice(11,14).trim(),name=line.slice(15).trim();if(id&&name)componentNames.set(id,((componentNames.get(id)||'')+' '+name).trim());}
             function* lines(){let start=0;while(start<pdbText.length){const end=pdbText.indexOf('\n',start),line=pdbText.slice(start,end<0?pdbText.length:end);if(line.startsWith('ENDMDL'))return;yield line;start=end<0?pdbText.length:end+1;}}
             for(const line of lines()) {
                 if(!line.startsWith('ATOM  ')&&!line.startsWith('HETATM'))continue;
@@ -2006,7 +2017,7 @@
                     chainId:line.slice(21,22).trim()||'A',resSeq:Number(line.slice(22,26))||Number(line.slice(6,11))||0,
                     bFactor:line.slice(60,66).trim() ? Number(line.slice(60,66)) : null,groupPdb:line.slice(0,6).trim()});
             }
-            return assembleStructureEntities(records.finish(),includeOther);
+            return assembleStructureEntities(records.finish(),includeOther,'',ligandChains,chainNames,componentNames);
         }
 
         function backboneDihedral(a,b,c,d) {
@@ -2732,18 +2743,20 @@
 // mmcifParsing.js start
         function parseMmCifCalpha(text,includeOther=true) {
             const tokens=cifTokens(text),records=MemoryData.recordBuilder(['atomName','element','x','y','z','occupancy','insertionCode','resName','chainId','resSeq','bFactor','groupPdb','polymerPosition']);
-            let next=tokens.next(),firstModel=null,title='';const polymerEntities=new Map(),chainEntities=new Map();
+            let next=tokens.next(),firstModel=null,title='';const polymerEntities=new Map(),chainEntities=new Map(),entityNames=new Map(),componentNames=new Map(),ligandEntities=new Set();
             while(!next.done){
                 if(next.value==='_struct.title'){next=tokens.next();title=next.value||'';next=tokens.next();continue;}
                 if(next.value!=='loop_'){next=tokens.next();continue;}
                 const fields=[];next=tokens.next();
                 while(!next.done&&next.value.startsWith('_')){fields.push(next.value);next=tokens.next();}
-                if(fields[0]?.startsWith('_entity_poly_seq.')||fields[0]?.startsWith('_pdbx_poly_seq_scheme.')||fields[0]?.startsWith('_struct_asym.')){
+                if(fields[0]?.startsWith('_entity.')||fields[0]?.startsWith('_chem_comp.')||fields[0]?.startsWith('_entity_poly_seq.')||fields[0]?.startsWith('_pdbx_poly_seq_scheme.')||fields[0]?.startsWith('_struct_asym.')){
                     const category=fields[0].split('.')[0],indices=Object.fromEntries(fields.map((field,i)=>[field.slice(category.length+1),i]));
                     while(!next.done&&!/^(?:_|loop_|data_|save_|stop_)/.test(next.value)){
                         const row=[];for(let i=0;i<fields.length&&!next.done;i++){row.push(next.value);next=tokens.next();}if(row.length!==fields.length)break;
                         const get=name=>row[indices[name]];
-                        if(category==='_entity_poly_seq'){const id=get('entity_id'),position=Number(get('num')),monomer=get('mon_id');if(id&&Number.isInteger(position)&&position>0){if(!polymerEntities.has(id))polymerEntities.set(id,new Map());const map=polymerEntities.get(id);if(map.has(position)&&map.get(position)!==monomer)map.set(position,null);else map.set(position,monomer);}}
+                        if(category==='_entity'){const name=(get('pdbx_description')||'').trim();if(name&&name!=='.'&&name!=='?')entityNames.set(get('id'),name);if(/^phalloidin$/i.test(name))ligandEntities.add(get('id'));}
+                        else if(category==='_chem_comp'){const name=get('name');if(name&&name!=='.'&&name!=='?')componentNames.set(get('id'),name);}
+                        else if(category==='_entity_poly_seq'){const id=get('entity_id'),position=Number(get('num')),monomer=get('mon_id');if(id&&Number.isInteger(position)&&position>0){if(!polymerEntities.has(id))polymerEntities.set(id,new Map());const map=polymerEntities.get(id);if(map.has(position)&&map.get(position)!==monomer)map.set(position,null);else map.set(position,monomer);}}
                         else {const chain=get(category==='_struct_asym'?'id':'asym_id'),entity=get('entity_id');if(chain&&entity&&chain!=='.'&&entity!=='.'&&entity!=='?')chainEntities.set(chain,entity);}
                     }continue;
                 }
@@ -2768,7 +2781,9 @@
                         resSeq:Number(get('auth_seq_id','label_seq_id'))||Number(get('id'))||0,bFactor:get('B_iso_or_equiv') === null ? null : Number(get('B_iso_or_equiv')),groupPdb,polymerPosition:Number(get('label_seq_id'))||null});
                 }
             }
-            const parsed=assembleStructureEntities(records.finish(),includeOther,title);
+            const ligandChains=new Set([...chainEntities].filter(([,entity])=>ligandEntities.has(entity)).map(([chain])=>chain));
+            const chainNames=new Map([...chainEntities].map(([chain,entity])=>[chain,entityNames.get(entity)]).filter(([,name])=>name));
+            const parsed=assembleStructureEntities(records.finish(),includeOther,title,ligandChains,chainNames,componentNames);
             for(const [chain,atoms] of Object.entries(parsed.chains)){
                 const monomers=polymerEntities.get(chainEntities.get(chain));if(!monomers||!atoms.length||atoms[0].entityType!=='protein')continue;
                 const length=Math.max(...monomers.keys());if(length!==monomers.size||length>100000)continue;
@@ -3505,7 +3520,7 @@
             const entries=new Map(await stringMapLimited(accessions,4,async accession=>{
                 try{return [accession,await stringProteinMetadata(accession,signal)];}catch(error){if(signal.aborted)throw error;return [accession,null];}
             }));
-            return (await Promise.all(files.flatMap((file,index)=>Object.entries(file.parsed.chains).filter(([,atoms])=>atoms[0]?.entityType==='protein').map(async([chain,atoms])=>{
+            return (await Promise.all(files.flatMap((file,index)=>Object.entries(file.parsed.chains).filter(([,atoms])=>atoms[0]?.entityType==='protein'&&!/^lifeact$/i.test(atoms[0]?.entityName||'')).map(async([chain,atoms])=>{
                 const records=metadataByFile[index].filter(record=>{
                     if(file.format==='mmcif')return (record.chains||[]).includes(chain);
                     if(Object.keys(record.chainAliases||{}).length)return Object.hasOwn(record.chainAliases,chain)&&(record.chains||[]).includes(record.chainAliases[chain]);
@@ -11565,11 +11580,12 @@
                 const seq1 = atoms1.map(a => a.singleChar).join('');
                 const entityType=atoms1[0]?.entityType||'protein';
                 if(entityType==='other')return;
+                const referenceOnlyLifeact=entityType==='protein'&&/^lifeact$/i.test(atoms1[0]?.entityName||'');
 
                 let bestMatch = null;
                 let maxRank = -Infinity;
 
-                (data.chainCandidates?.[c1]||[]).forEach(c2 => {
+                (referenceOnlyLifeact?[]:data.chainCandidates?.[c1]||[]).forEach(c2 => {
                     const atoms2 = modelData2.chains[c2];
                     if(entityType==='other'||(atoms2[0]?.entityType||'protein')!==entityType)return;
                     const seq2 = atoms2.map(a => a.singleChar).join('');
@@ -11593,7 +11609,7 @@
 
                 automaticChainMatches.set(c1,bestMatch?.c2||null);
                 const chosen = editedChainMatches.get(c1);
-                if (chosen && modelData2.chains[chosen]?.[0]?.entityType === entityType) {
+                if (!referenceOnlyLifeact && chosen && modelData2.chains[chosen]?.[0]?.entityType === entityType) {
                     const atoms2 = modelData2.chains[chosen];
                     const seq2 = atoms2.map(a => a.singleChar).join('');
                     bestMatch=(entityType==='protein'&&projectReferencePolymerAlignment(atoms1,seq2,(a,b)=>cachedAlignment(a,b,false)))||cachedAlignment(seq1,seq2,entityType==='nucleotide');
@@ -11684,7 +11700,7 @@
         function modellingAtomSnapshot(atom){
             // Keep renderer, annotations and full polymer atom lists out of messages.
             const snapshot={x:atom.x,y:atom.y,z:atom.z,singleChar:atom.singleChar,
-                entityType:atom.entityType,fileIndex:atom.fileIndex,resName:atom.resName,polymerSequence:atom.polymerSequence,polymerPosition:atom.polymerPosition,
+                entityType:atom.entityType,entityName:atom.entityName,fileIndex:atom.fileIndex,resName:atom.resName,polymerSequence:atom.polymerSequence,polymerPosition:atom.polymerPosition,
                 atomName:atom.atomName,element:atom.element};
             if(atom.entityType==='other'&&atom.sourceAtoms?.length)
                 snapshot.sourceAtoms=atom.sourceAtoms.map(source=>({x:source.x,y:source.y,z:source.z,atomName:source.atomName,element:source.element}));
@@ -12860,7 +12876,7 @@
             if (!response.ok) throw new Error(`RCSB metadata returned HTTP ${response.status}`);
             const data = await response.json();
             if (data.errors || !data.data?.entry) throw new Error('Reference chain metadata unavailable');
-            return (data.data.entry.polymer_entities || []).filter(entity => entity.entity_poly?.rcsb_entity_polymer_type === 'Protein').map(entity => ({
+            return (data.data.entry.polymer_entities || []).filter(entity => entity.entity_poly?.rcsb_entity_polymer_type === 'Protein' && !/^(phalloidin|lifeact)$/i.test((entity.rcsb_polymer_entity?.pdbx_description||'').trim())).map(entity => ({
                 entryName:data.data.entry.struct?.title || '', pdbId, entityId: entity.rcsb_polymer_entity_container_identifiers.entity_id,
                 chains: entity.rcsb_polymer_entity_container_identifiers.asym_ids || [],
                 chainAliases:Object.fromEntries((entity.rcsb_polymer_entity_container_identifiers.auth_asym_ids||[]).map((auth,index)=>[auth,entity.rcsb_polymer_entity_container_identifiers.asym_ids?.[index]||auth])),
@@ -12990,6 +13006,10 @@
             if(signal.aborted)throw new DOMException('Cancelled','AbortError');
             const notes=[];
             for(const response of responses){
+                if(response.entities){
+                    const eligible=new Set(response.entities.map(entity=>String(entity.entityId)));
+                    for(const key of ['UniProt','uniprot'])if(response.item[key])response.item[key]=Object.fromEntries(Object.entries(response.item[key]).map(([accession,protein])=>[accession,{...protein,mappings:(protein.mappings||[]).filter(mapping=>eligible.has(String(mapping.entity_id)))}]).filter(([,protein])=>protein.mappings.length));
+                }
                 if(response.entities)report.records.push(...applySiftsDiscoveryMappings(response.entities,response.item));
                 else notes.push(`${response.id}: chain coverage could not be checked (${response.metadataError}).`);
                 // Every automatically added ID has provenance, including service failures.
@@ -13123,6 +13143,7 @@
                 report.notes=[`Found ${accessions.length} unique UniProt IDs. ${unresolved.length ? 'Unresolved protein chains: '+unresolved.flatMap(record=>record.chains.map(chain=>record.pdbId+' '+chain)).join(', ')+'. Automatic build paused; review the missing targets.' : coverageIncomplete ? 'Reference chain coverage could not be fully verified. Automatic build paused.' : 'All checked protein chains have an ID.'}`,...notes];
                 report.targetText=accessions.join(', ');
                 renderChainMappingReport(report);
+                if(unresolved.length)document.getElementById('chainMappingBox').open=true;
                 if(!accessions.length){status.textContent='No suitable UniProt IDs found. See chain mapping information.';status.classList.add('discovery-warning');showWarning(status.textContent);return;}
                 clearUploadedStructure('alphaFold');alphaFoldInput.value=report.targetText;
                 automaticTargetSource={reference:referenceText.trim().toUpperCase(),targets:report.targetText.trim().toUpperCase(),
@@ -13131,8 +13152,8 @@
                         chains:[...new Set([...(record.chains||[]),...Object.keys(record.chainAliases||{})])],
                         accession:uniProtAccession(accession),lockAll:true
                     })).filter(record=>record.accession))};
-                status.textContent=`Found ${accessions.length} unique UniProt IDs${unresolved.length?' with unresolved chains':''}. See chain mapping information.`;
-                if(unresolved.length){status.classList.add('discovery-warning');showWarning(status.textContent);}
+                status.textContent=`Found ${accessions.length} unique UniProt IDs${unresolved.length?' with unresolved chains':''}.`;
+                if(unresolved.length)status.classList.add('discovery-warning');
                 else status.classList.add('search-success');
                 clearSiftsLookupLoading();resizeStructureIdInputs();
                 updateBuildButtonState();updateExampleSelection();saveRecentModel({updateExistingOnly:true});
@@ -15319,12 +15340,16 @@
                 if(document.activeElement!==input)input.value=String(patternExtensionCounts.get(input.dataset.patternExtension)??0);
             }
         }
+        let pendingPatternExtensionGroup=null;
+        function disposePatternExtensionGroup(group){
+            if(!group)return;
+            if(group.patternLifecycle)group.patternLifecycle.cancelled=true;
+            physicsScene?.remove(group);
+            group.traverse(item=>{item.dispose?.();item.geometry?.dispose();item.material?.dispose();});
+        }
         function disposePatternExtensions(){
-            if(!patternExtensionGroup)return;
-            if(patternExtensionGroup.patternLifecycle)patternExtensionGroup.patternLifecycle.cancelled=true;
-            physicsScene?.remove(patternExtensionGroup);
-            patternExtensionGroup.traverse(item=>{item.dispose?.();item.geometry?.dispose();item.material?.dispose();});
-            patternExtensionGroup=null;
+            disposePatternExtensionGroup(pendingPatternExtensionGroup);pendingPatternExtensionGroup=null;
+            disposePatternExtensionGroup(patternExtensionGroup);patternExtensionGroup=null;
         }
         function patternCopyResidues(copy,template,nodes=physicsNodes){
             const residues=new Map();
@@ -15337,10 +15362,10 @@
             });
             return [...residues.values()];
         }
-        let patternExtensionRenderSerial=0;
         async function renderPatternExtensions(patterns){
-            const renderId=++patternExtensionRenderSerial,renderNodes=physicsNodes;
+            const renderNodes=physicsNodes;
             if(!patterns.length||!physicsScene){disposePatternExtensions();if(typeof updatePatternExtensionControls==='function')updatePatternExtensionControls([],new Map(),[],[]);return;}
+            if(patternExtensionGroup)patternExtensionGroup.visible=homologyStructureVisible;
             // Read current displayed atom positions; copies never enter physicsNodes or springs.
             const entries=simulationAtomEntries(),coords=simulationAtomCoordinates(entries,true),templates=new Map(),obstacles=[];
             entries.forEach((entry,i)=>{
@@ -15355,33 +15380,43 @@
             const copies=generatePatternExtensions(patterns,templates,obstacles,requested);
             if(typeof updatePatternExtensionControls==='function')updatePatternExtensionControls(patterns,templates,obstacles,copies);
             if(!copies.length){disposePatternExtensions();return;}
-            const surfaceKey=physicsRepresentation==='surface'?JSON.stringify([copies,viewerSizes.physics.surface,physicsColorMode,physicsMaterialSettings.occlusion,physicsNodes.map(node=>isNodeVisibleInPhysics(node))]):null;
-            if(surfaceKey&&patternExtensionGroup?.patternSurfaceKey===surfaceKey){patternExtensionGroup.visible=homologyStructureVisible;return;}
-            disposePatternExtensions();
-            patternExtensionGroup=new THREE.Group();patternExtensionGroup.visible=homologyStructureVisible;physicsScene.add(patternExtensionGroup);
+            const color=new THREE.Color();
+            const renderKey=JSON.stringify([copies,physicsRepresentation,viewerSizes.physics,physicsColorMode,physicsMaterialSettings.occlusion,physicsNonSelectedOpacityUniform.value,physicsNodes.map((node,index)=>{instancedNodeMesh?.getColorAt(index,color);return [isNodeVisibleInPhysics(node),color.r,color.g,color.b];})]);
+            if(patternExtensionGroup?.patternRenderKey===renderKey){disposePatternExtensionGroup(pendingPatternExtensionGroup);pendingPatternExtensionGroup=null;patternExtensionGroup.visible=homologyStructureVisible;return;}
+            if(pendingPatternExtensionGroup?.patternRenderKey===renderKey)return;
+            disposePatternExtensionGroup(pendingPatternExtensionGroup);
+            const renderGroup=new THREE.Group();renderGroup.patternRenderKey=renderKey;renderGroup.visible=homologyStructureVisible;pendingPatternExtensionGroup=renderGroup;
+            const commit=()=>{
+                if(pendingPatternExtensionGroup!==renderGroup||physicsNodes!==renderNodes)return;
+                disposePatternExtensionGroup(patternExtensionGroup);patternExtensionGroup=renderGroup;pendingPatternExtensionGroup=null;
+                renderGroup.visible=homologyStructureVisible;physicsScene?.add(renderGroup);
+                if(physicsRenderer&&physicsScene&&physicsCamera)physicsRenderer.render(physicsScene,physicsCamera);
+            };
             if(['curves','cartoon','mol-cartoon','surface'].includes(physicsRepresentation)){
-                const target=patternExtensionGroup,lifecycle={cancelled:false};target.patternLifecycle=lifecycle;target.patternSurfaceKey=surfaceKey;
+                const target=renderGroup,lifecycle={cancelled:false};target.patternLifecycle=lifecycle;
+                let pending=0,building=true;
                 for(const copy of copies){
                     const residues=patternCopyResidues(copy,templates.get(copy.source)).filter(atom=>isNodeVisibleInPhysics(physicsNodes[atom.nodeIndex]));
                     const colors=residues.map(atom=>{const color=new THREE.Color('#94a3b8');instancedNodeMesh?.getColorAt(atom.nodeIndex,color);return color;});
+                    if(physicsRepresentation==='surface'&&residues.length)pending++;
                     addStagedDraftGeometry(target,residues,colors,lifecycle,()=>{
                         if(lifecycle.cancelled)return;
                         const opacity=physicsNonSelectedOpacityUniform.value;
                         target.traverse(item=>{if(item.material){item.material.opacity=opacity;item.material.transparent=opacity<1;item.material.depthWrite=opacity>=1;}});
-                        if(physicsRenderer)physicsRenderer.render(physicsScene,physicsCamera);
+                        pending--;if(!building&&!pending)commit();
                     });
                 }
                 const opacity=physicsNonSelectedOpacityUniform.value;
                 target.traverse(item=>{if(item.material){item.material.opacity=opacity;item.material.transparent=opacity<1;item.material.depthWrite=opacity>=1;}});
+                building=false;if(!pending)commit();
                 return;
             }
             const atomStyle=['ball-stick'].includes(physicsRepresentation),sphereRadius=atomStyle ? .34 : .85;
 
-            const renderGroup=patternExtensionGroup;
             if(atomStyle)try{
                 for(const source of new Set(copies.map(copy=>copy.source))){const template=templates.get(source);template.bonds=await sourceAtomBondsAsync(template.entries);}
-            }catch(error){if(error.name!=='AbortError')reportBackgroundError(error);return;}
-            if(renderId!==patternExtensionRenderSerial||physicsNodes!==renderNodes||patternExtensionGroup!==renderGroup)return;
+            }catch(error){if(pendingPatternExtensionGroup===renderGroup){disposePatternExtensionGroup(renderGroup);pendingPatternExtensionGroup=null;}if(error.name!=='AbortError')reportBackgroundError(error);return;}
+            if(physicsNodes!==renderNodes||pendingPatternExtensionGroup!==renderGroup)return;
 
             const displayCopies=copies.map(copy=>{
                 const template=templates.get(copy.source);
@@ -15399,8 +15434,8 @@
             const material=()=>new THREE.MeshPhongMaterial({shininess:atomStyle?6:50,...(atomStyle?{specular:0x080a0d}:{}),transparent:opacity<1,opacity,depthWrite:opacity>=1});
             const balls=createMolecularInstances(pointCount,sphereRadius,false,{shininess:atomStyle?6:50});
             const sticks=createMolecularInstances(bondCount,1,true,{shininess:atomStyle?6:50});
-            balls.frustumCulled=false;sticks.frustumCulled=false;patternExtensionGroup.add(balls,sticks);
-            const dummy=new THREE.Object3D(),color=new THREE.Color(),other=new THREE.Color(),a=new THREE.Vector3(),b=new THREE.Vector3(),up=new THREE.Vector3(0,1,0);
+            balls.frustumCulled=false;sticks.frustumCulled=false;renderGroup.add(balls,sticks);
+            const dummy=new THREE.Object3D(),other=new THREE.Color(),a=new THREE.Vector3(),b=new THREE.Vector3(),up=new THREE.Vector3(0,1,0);
             let pi=0,bi=0;
             displayCopies.forEach(copy=>{
                 const start=pi;
@@ -15423,6 +15458,7 @@
             });
             balls.instanceMatrix.needsUpdate=true;sticks.instanceMatrix.needsUpdate=true;
             if(balls.instanceColor)balls.instanceColor.needsUpdate=true;if(sticks.instanceColor)sticks.instanceColor.needsUpdate=true;
+            commit();
         }
         let patternVarianceScores=[],patternMarkers=null,patternMarkersVisible=false,patternVarianceLastUpdate=-Infinity;
         // Select actual forward/inverse repeat steps for display only. Multiple
@@ -18367,7 +18403,7 @@
                 showError('Build a homology model before copying a shareable link.');
                 return;
             }
-            const url = `https://stringscape.net/homology_modeller/?PDBs=${encodeURIComponent(references.join(', '))}&AF=${encodeURIComponent(alphaFold.join(', '))}`;
+            const url = `https://stringscape.net/protein_modeller/?PDBs=${encodeURIComponent(references.join(', '))}&AF=${encodeURIComponent(alphaFold.join(', '))}`;
             try {
                 await navigator.clipboard.writeText(url);
                 if (!button) return;
@@ -18384,12 +18420,13 @@
         function loadSharedModelFromUrl() {
             const params = new URLSearchParams(location.search);
             const references = params.get('PDBs')?.trim();
-            const alphaFold = params.get('AF')?.trim();
-            if (!references || !alphaFold) return;
+            const alphaFold = params.get('AF')?.trim() || '';
+            if (!references) return;
             document.getElementById('pdbInput1').value = references;
             document.getElementById('pdbInput2').value = alphaFold;
             updateExampleSelection();
-            loadModelPair(references, alphaFold);
+            if (alphaFold) loadModelPair(references, alphaFold);
+            else document.getElementById('dualPdbForm').requestSubmit();
         }
 
 // mmcifExport.js end
