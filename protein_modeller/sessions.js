@@ -354,6 +354,8 @@ async function restoreSession(session){
     const state=decodeSessionGraph(session.graph,session.binaryFiles);
     if(!state||!Array.isArray(state.physicsNodes)||!state.modelData1||!state.modelData2)throw Error('The session is incomplete.');
     if(modelLoading||multiReferenceBuild?.busy)throw Error('Wait for the current model calculation to finish before loading.');
+    window.StringScapeEmbed?.beginRestore();
+    try {
     window.batchViewOnlySession=session.viewOnly===true;
     const restoreFile=f=>{const data=f.entry?session.attachments?.[f.entry]:f.text;if(data===undefined||data===null)throw Error('Missing session input file: '+(f.entry||f.name));return new File([data],f.name,{type:f.type});};
     for(const [slot,upload] of Object.entries(session.uploads||{})){if(!['reference','alphaFold'].includes(slot))continue;if(!upload){uploadedStructureFiles[slot]=null;continue;}const files=upload.files.map(restoreFile);uploadedStructureFiles[slot]={...upload,files,file:files[0]};}
@@ -414,6 +416,7 @@ async function restoreSession(session){
         panPhysicsCamera(-(Number(state.physicsPanOffset.x)||0)*canvas.clientWidth,-(Number(state.physicsPanOffset.y)||0)*canvas.clientHeight);
     }
     window.scrollTo(...(session.scroll||[0,0]));
+    } finally { window.StringScapeEmbed?.endRestore(); }
 }
 (function initializeSessions(){
     const el=id=>document.getElementById('session'+id);let folder=null,busy=false;

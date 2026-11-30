@@ -5383,8 +5383,10 @@
         }
         function captureModelOverviewSnapshot(options={}){
             if(!physicsScene||!physicsNodes.length)return;
-            let renderer;const savedBackground=physicsScene.background;
+            let renderer;const savedBackground=physicsScene.background, savedSelectionGlow=selectionGlowVisible;
             try{
+                selectionGlowVisible=false;
+                updateSelectionGlow();updatePhysicsNodeColors();
                 const points=physicsNodes.map(visualPointForNode),bounds=new THREE.Box3().setFromPoints(points);
                 const target=bounds.getCenter(new THREE.Vector3()),size=bounds.getSize(new THREE.Vector3());
                 const radius=Math.max(size.length()*.5,1),aspect=4/3,camera=new THREE.OrthographicCamera(-aspect,aspect,1,-1,.1,Math.max(1000,radius*10));
@@ -5414,7 +5416,12 @@
                 modelOverviewSnapshotInfo={width:renderer.domElement.width,height:renderer.domElement.height,membranes,pixelsPerAngstrom:renderer.domElement.height*camera.zoom/(camera.top-camera.bottom),transparentBackground:options.transparent===true};
                 window.dispatchEvent(new Event('model-overview-snapshot'));
             }catch(error){console.warn('Could not capture model overview image:',error);}
-            finally{physicsScene.background=savedBackground;renderer?.dispose();renderer?.forceContextLoss();}
+            finally{
+                physicsScene.background=savedBackground;
+                selectionGlowVisible=savedSelectionGlow;
+                updateSelectionGlow();updatePhysicsNodeColors();updateAtomRepresentation();updateCartoonRepresentation();
+                renderer?.dispose();renderer?.forceContextLoss();
+            }
         }
 
         let overviewCaptureTimer=null;
@@ -12820,6 +12827,7 @@
         let buildSettingsChanged = false;
         let modelBuildInputKey = null;
         let completedModelInputKey = null;
+        let buildInputsEdited = false;
         const uploadedStructureFiles = { reference: null, alphaFold: null };
         const RECENT_MODELS_KEY = 'stringscape-recent-models-v1';
         let chainMappingReport = null;
@@ -13427,22 +13435,24 @@
             const building=preparing || modelLoading || (modelBuildStartedAt!==null && !modelBuildCompleted);
             if (preparing) showPhysicsViewerLoading();
             else if (!building) hidePhysicsViewerLoading();
-            const built=modelBuildCompleted&&!building&&completedModelInputKey!==null&&completedModelInputKey===currentModelInputKey();
+            const built=!buildInputsEdited && !buildSettingsChanged && ((modelBuildCompleted&&!building&&completedModelInputKey!==null&&completedModelInputKey===currentModelInputKey()) || (!!buildSimulationStatus&&!modelLoading&&!preparing));
             document.getElementById('jumpToHomologyBtn')?.classList.toggle('hidden',!built);
-            button.disabled=Boolean(building);
+            button.disabled=Boolean(building&&!buildInputsEdited);
             document.getElementById('cancelBuildBtn')?.classList.toggle('hidden',!building);
             button.setAttribute('aria-busy',String(building));
-            button.classList.toggle('homology-build-glow', building);
-            if (building && buildSimulationStatus) {
-                button.textContent=buildSimulationStatus==='waiting'?'Model built, waiting for simulation start':'Simulation running';
+            button.classList.toggle('homology-build-glow', building&&!built&&!buildInputsEdited);
+            if (buildInputsEdited) {
+                button.textContent='Build protein complex';
+            } else if (built) {
+                button.textContent='Model built';
             } else if (building) {
                 button.replaceChildren();
                 const spinner = document.createElement('i');
                 spinner.className = 'fa-solid fa-circle-notch fa-spin';
                 spinner.setAttribute('aria-hidden', 'true');
                 button.append(spinner, document.createTextNode(' Building protein complex...'));
-            } else if (buildSettingsChanged || built) {
-                button.textContent = buildSettingsChanged ? 'Rebuild with new settings' : 'Homology Model Built (see below)';
+            } else if (buildSettingsChanged) {
+                button.textContent = 'Rebuild with new settings';
             } else {
                 const icon=document.createElement('i');
                 icon.className='fa-solid fa-code-compare';
@@ -13775,6 +13785,7 @@
             modelBuildAbortController = new AbortController();
             const buildSignal = modelBuildAbortController.signal;
             const generation = ++modelBuildGeneration;
+            document.getElementById('animationEditor')?.classList.add('hidden');
             if(!document.getElementById('gapScoresPanel')?.classList.contains('hidden')) document.getElementById('gapScoresButton')?.click();
             globalThis.ProjectionStats?.reset();
             complexAiModelOrigins=new Map();
@@ -14617,9 +14628,19 @@
                 if(membraneMeshes)for(const mesh of membraneMeshes.children)mesh.userData.lastCutout=0;
             });
             document.getElementById('cancelBuildBtn').addEventListener('click', cancelModelBuild);
+            for(const id of ['referenceSearchInput','pdbInput1','pdbInput2','referenceStructureUpload','alphaFoldStructureUpload']){
+                const input=document.getElementById(id);
+                for(const type of ['input','change'])input?.addEventListener(type,event=>{
+                    if(event.isTrusted&&(modelBuildStartedAt!==null||modelBuildCompleted||referenceSearchLoading||siftsLookupLoading||stringMatchingLoading)){
+                        buildInputsEdited=true;updateBuildButtonState();
+                    }
+                },true);
+            }
             document.getElementById('dualPdbForm').addEventListener('submit', (e) => {
                 e.preventDefault();
-                if (modelLoading || (modelBuildStartedAt!==null&&!modelBuildCompleted&&!referenceSearchLoading&&!siftsLookupLoading&&!stringMatchingLoading)) { cancelModelBuild(); return; }
+                window.startBuildHomeAutoScroll?.();
+                if(buildInputsEdited){cancelModelBuild();buildInputsEdited=false;updateBuildButtonState();}
+                else if (modelLoading || (modelBuildStartedAt!==null&&!modelBuildCompleted&&!referenceSearchLoading&&!siftsLookupLoading&&!stringMatchingLoading)) { return; }
                 if(referenceSearchLoading || siftsLookupLoading)return;
                 const searchText = document.getElementById('referenceSearchInput').value.trim();
                 if(searchText && (completedReferenceSearchKey !== currentReferenceSearchKey() || !document.getElementById('pdbInput1').value.trim())) {
@@ -16501,7 +16522,8 @@
                 if(!nodes.length)content.textContent='Build a model to view its protein sequences.';
             }
             for(const {button,node} of sequenceResidueButtons){
-                const value=sequenceBaseColors.get(node)||'#94a3b8';
+                const atom=(node.idx2!==null?node.res.atoms2[node.idx2]:null)||(node.idx1!==null?node.res.atoms1[node.idx1]:null);
+                const value=physicsColorMode==='side-chains'?(SIDE_CHAIN_TYPE_COLORS[atom?.singleChar]||'#94a3b8'):(sequenceBaseColors.get(node)||'#94a3b8');
                 if(button.dataset.residueColor!==value){button.style.color=value;button.dataset.residueColor=value;}
                 const selected=String(selectionMatches(node));if(button.getAttribute('aria-pressed')!==selected)button.setAttribute('aria-pressed',selected);
             }
@@ -23237,8 +23259,14 @@ function shareAssemblySourceAtoms(assembly,files){
 
 // Same-origin integration used by the StringScape parent application.
 if (new URLSearchParams(location.search).has('stringscape')) {
-    let syncingStringScape = false, lastSelection = '', lastSequence = null, lastAliases = null, lastTaxon = null, lastTheme = null;
+    let syncingStringScape = false, restoringStringScape = false, latestStringScapeState = null, lastSelection = '', lastSequence = null, lastAliases = null, lastTaxon = null, lastTheme = null;
     window.StringScapeEmbed = {
+        beginRestore() { restoringStringScape=true; },
+        endRestore() {
+            restoringStringScape=false;lastSelection='';
+            if(latestStringScapeState)this.sync(latestStringScapeState);
+            else clearLinkedSelection();
+        },
         async inspectPdb(ids) {
             const hits = ids.map(identifier => ({identifier}));
             for (let i = 0; i < hits.length; i += 4) await Promise.all(hits.slice(i, i + 4).map(enrichReferenceSearchHit));
@@ -23289,6 +23317,8 @@ if (new URLSearchParams(location.search).has('stringscape')) {
             }
         },
         sync({light,files,accessions,ai,paused}) {
+            latestStringScapeState={light,files,accessions,ai,paused};
+            if(restoringStringScape)return;
             if(light!==lastTheme){setLightMode(light);lastTheme=light;} window.setStringScapeAI(ai, paused);
             if(files.taxon!==lastTaxon || files.sequence!==lastSequence || files.aliases!==lastAliases){
                 lastTaxon=files.taxon;lastSequence=files.sequence;lastAliases=files.aliases; selectedStringFiles.sequence=files.sequence; selectedStringFiles.aliases=files.aliases;
@@ -23303,7 +23333,7 @@ if (new URLSearchParams(location.search).has('stringscape')) {
             finally { syncingStringScape=false; }
         },
         publishSelection() {
-            if(syncingStringScape || !['chain','identical'].includes(linkedSelection?.mode))return;
+            if(restoringStringScape || syncingStringScape || !['chain','identical'].includes(linkedSelection?.mode))return;
             const accessions=new Set();
             for(const result of alignmentResults){
                 if(result.entityType!=='protein' || ![linkedSelection,...additionalSelections].some(selection=>selection?.mode==='chain'?selection.chain===result.c1:selection?.mode==='identical'&&selection.identicalResults?.has(result)))continue;

@@ -208,6 +208,14 @@
     const layer = document.createElement('div'); layer.className = 'app-page-layer';
     const burger = document.createElement('button'); burger.type = 'button'; burger.className = 'app-menu-toggle'; burger.setAttribute('aria-label', 'Open page menu'); burger.setAttribute('aria-expanded', 'false'); burger.innerHTML = '<i class="fa-solid fa-bars" aria-hidden="true"></i>';
     const content = document.createElement('div'); content.className = 'app-page-content'; content.append(...pages);
+    let followBuildHome=false;
+    const scrollBuildHome=()=>{if(followBuildHome&&!pages[0].hidden)content.scrollTop=content.scrollHeight;};
+    window.startBuildHomeAutoScroll=()=>{followBuildHome=true;requestAnimationFrame(scrollBuildHome);};
+    new ResizeObserver(scrollBuildHome).observe(pages[0]);
+    content.addEventListener('wheel',()=>{followBuildHome=false;},{passive:true});
+    content.addEventListener('touchmove',()=>{followBuildHome=false;},{passive:true});
+    content.addEventListener('pointerdown',event=>{if(event.target===content&&event.clientX>=content.getBoundingClientRect().right-24)followBuildHome=false;});
+    content.addEventListener('keydown',event=>{if(['ArrowUp','ArrowDown','PageUp','PageDown','Home','End',' '].includes(event.key)&&!event.target.matches('input, textarea, select, button'))followBuildHome=false;});
     const topBlur=document.createElement('div'),bottomBlur=document.createElement('div');
     topBlur.className='app-scroll-blur app-scroll-blur-top';bottomBlur.className='app-scroll-blur app-scroll-blur-bottom';
     topBlur.setAttribute('aria-hidden','true');bottomBlur.setAttribute('aria-hidden','true');
@@ -260,6 +268,7 @@
     }
     function navigate(number) {
         if (number < 1 || number > pages.length) return;
+        if(number!==1)followBuildHome=false;
         if(current === 12){overviewScrollTop = content.scrollTop;if(number!==12)++bindingImageToken;}
         current = number;
         if(number === 3) { window.appSetExampleLoading?.(false); window.appSetRecentLoading?.(false); }
