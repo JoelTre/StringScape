@@ -3556,6 +3556,14 @@
         .info-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
         .info-controls { display: flex; gap: 3px; }
         .info-controls button { width: 31px; height: 31px; padding: 0; margin: 0; font-size: 14px; line-height: 24px; background: var(--button-bg-hover); color: var(--text-color); }
+        #info-id { min-width:0; flex:1; }
+        #info-box-toggle { width:auto;min-width:31px;height:31px;flex:0 0 auto;margin:0 0 0 3px;padding:0 9px;border:0;background:var(--button-bg-hover);color:var(--text-color); }
+        #info-box-toggle span { display:none; }
+        #info-box.info-box-minimized { width:auto;padding:0; }
+        #info-box.info-box-minimized > :not(.info-header), #info-box.info-box-minimized .info-header > :not(#info-box-toggle) { display:none !important; }
+        #info-box.info-box-minimized .info-header { margin:0; }
+        #info-box.info-box-minimized #info-box-toggle { display:flex;align-items:center;gap:8px;margin:0; }
+        #info-box.info-box-minimized #info-box-toggle span { display:inline; }
 
         label { display: block; font-size: 13px; margin-top: 10px; color: var(--muted-text-color); }
         #nodes-drop > label,
@@ -4508,6 +4516,9 @@
         body.protein-modeller-view-active #network,
         body.protein-modeller-view-active #network-gpu,
         body.secondary-protein-modeller-view-active #secondary-network { display: none !important; }
+        body.cell-landscape-view-active #network,
+        body.cell-landscape-view-active #network-gpu,
+        body.secondary-cell-landscape-view-active #secondary-network { display:none !important; }
         .protein-modeller-view {
             position: fixed; inset: 0; z-index: 4; display: none; overflow: hidden;
             box-sizing: border-box; padding: 24px 24px 24px 340px;
@@ -4526,6 +4537,28 @@
         body.split-view-active #secondary-protein-modeller-view {
             left: var(--split-primary-width, 50vw); width: var(--split-secondary-width, 50vw); padding-left: 24px;
         }
+        #cell-landscape-view { padding-left:352px; }
+        body.split-view-active #secondary-cell-landscape-view { left:var(--split-primary-width,50vw);width:var(--split-secondary-width,50vw);padding-left:36px; }
+        #ui-layer.minimized ~ #cell-landscape-view { padding-left:12px; }
+        .cell-landscape-panel { height:100%;display:flex;flex-direction:column;background:#0f172a;border:1px solid #334155;border-radius:12px;padding:16px 16px 16px 24px;color:#e2e8f0; }
+        .cell-landscape-heading { display:flex;align-items:center;justify-content:flex-start;gap:12px; }
+        .cell-landscape-heading h2 { margin:0;font-size:18px; }
+        .cell-landscape-heading button,.cell-landscape-dialog button { width:auto;flex:0 0 auto;margin:0;padding:8px 12px;border:1px solid #64748b;border-radius:8px;background:#334155;color:#fff;cursor:pointer; }
+        .cell-landscape-heading button:disabled { opacity:.5;cursor:default; }
+        .cell-landscape-status { margin:8px 0;color:#cbd5e1; }
+        .cell-landscape-status:empty { display:none; }
+        .cell-landscape-scroller { flex:1;min-height:0;overflow:auto; }
+        .cell-landscape-scroller canvas { position:static;inset:auto;display:block;max-width:none;background:transparent;border:0;border-radius:0;cursor:pointer; }
+        .cell-landscape-menu { position:fixed;z-index:10000;min-width:210px;max-width:min(320px,90vw);padding:6px;background:var(--surface-color-panel,#142638);color:var(--text-color,#f3f8ff);border:1px solid var(--border-color,#52718b);border-radius:8px;box-shadow:0 4px 16px #0005; }
+        .cell-landscape-menu[hidden] { display:none; }
+        .cell-landscape-menu-title { padding:7px 9px;font-weight:600;overflow-wrap:anywhere; }
+        .cell-landscape-menu button { display:block;width:100%;padding:8px 9px;text-align:left;background:transparent;color:inherit;border:0;border-radius:5px;cursor:pointer; }
+        .cell-landscape-menu button:hover,.cell-landscape-menu button:focus-visible { background:var(--button-bg-hover,#334155); }
+        .cell-landscape-dialog { max-width:90vw;max-height:90vh;border:1px solid #64748b;border-radius:12px;background:#0f172a;color:#fff; }
+        .cell-landscape-dialog-heading { display:flex;align-items:center;justify-content:space-between;gap:20px;margin-bottom:12px; }
+        .cell-landscape-dialog-heading h2 { margin:0; }
+        .cell-landscape-dialog::backdrop { background:#000a; }
+        .cell-landscape-dialog img { display:block;max-width:80vw;max-height:75vh;object-fit:contain; }
         .protein-complex-structures-view {
             position: fixed;
             inset: 0;
@@ -6233,6 +6266,7 @@
                 <button id="mind-map-grow-btn" class="action-btn" style="padding: 0 9px;" title="Expand Selection">Grow</button>
                 <button id="mind-map-shrink-btn" class="action-btn" style="padding: 0 9px;" title="Undo Selection / Step Back">Shrink</button>
             </div>
+            <button id="info-box-toggle" class="action-btn" type="button" aria-expanded="true" aria-label="Minimise selection info" title="Minimise selection info"><span>Selection info</span><i class="fa-solid fa-chevron-down" aria-hidden="true"></i></button>
         </div>
         <div id="info-content" style="font-size:11px; margin-bottom: 5px;">Select Nodes to View Information</div>
         <button id="node-info-table-btn" class="action-btn" style="margin-top:6px; width:100%; justify-content:center;"><i class="fa-solid fa-table" aria-hidden="true" style="margin-right:8px;"></i>Node Info Table</button>
@@ -6608,7 +6642,9 @@
 <script src="expression-data.js"></script>
 <script src="expression-sources.js?v=geo-sample-data"></script>
 <script src="expression-ui.js?v=geo-sample-data"></script>
-<script id="main-script" src="script.js?v=20261127-pdb-sequence-length"></script>
+<script src="../protein_modeller/batch/transparency.js?v=20261130"></script>
+<script src="cell-landscape.js?v=20261130-dialog-layout"></script>
+<script id="main-script" src="script.js?v=20261130-selection-info-toggle"></script>
 <script src="variable-menus.js?v=expression-menu-ellipsis"></script>
 <script type="module" src="remote.js"></script>
 

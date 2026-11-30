@@ -10512,7 +10512,7 @@ self.onmessage = async (event) => {
     }
 
     function isEnrichmentCategoryColorMode(mode) {
-        return getCustomVariableSelection(mode)?.cfg.variable === 'Associations from annotations' || Object.hasOwn(getEnrichmentColorVariableDefinitions(), getCustomVariableSelection(mode)?.cfg.variable);
+        return ['Associations from annotations', 'Complexes (from annotations)'].includes(getCustomVariableSelection(mode)?.cfg.variable) || Object.hasOwn(getEnrichmentColorVariableDefinitions(), getCustomVariableSelection(mode)?.cfg.variable);
     }
 
     function getEnrichmentCategoryColorForNode(nodeId, mode, timestampMs = Date.now()) {
@@ -17223,6 +17223,7 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
         commitSecondaryGraphSelection();
         secondaryPreviousViewId = secondaryViewId;
         secondaryViewId = viewId;
+        window.StringScapeCellLandscape?.setVisible(splitViewOpen && viewId === 'Cell landscape', 'secondary');
         if (viewId === 'Protein modeller' && !document.getElementById('secondary-protein-modeller-view')) { openProteinModeller({}, 'secondary'); return; }
         setProteinModellerVisibility();
         window.StringScapeGenome?.setVisible(viewId === 'Genome', 'secondary');
@@ -17239,6 +17240,10 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
             syncSecondaryViewMenu();
             updateSecondaryViewControls();
             return;
+        }
+        if (viewId === 'Cell landscape') {
+            setProteinComplexStructuresVisibility(currentViewId === 'Protein Complex Structures');
+            syncSecondaryViewMenu();updateSecondaryViewControls();return;
         }
         if (viewId === 'Protein Complex Structures') {
             renderProteinComplexStructuresView('secondary');
@@ -17295,6 +17300,7 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
             secondaryViewId = 'Protein Complex Structures';
         }
         splitViewOpen = !!open;
+        window.StringScapeCellLandscape?.setVisible(splitViewOpen && secondaryViewId === 'Cell landscape', 'secondary');
         if (typeof setProteinModellerVisibility === 'function') setProteinModellerVisibility();
         globalThis.StringScapeGenome?.setVisible(splitViewOpen && secondaryViewId === 'Genome', 'secondary');
         document.body.classList.toggle('split-view-active', splitViewOpen);
@@ -19146,6 +19152,7 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
         const values = {};
         for (const [label, field, numeric] of [
             ['Associations from annotations', 'complexes', false],
+            ['Complexes (from annotations)', 'complexes', false],
             ['Mentions other proteins', 'outgoing', true],
             ['Mentioned by other proteins', 'incoming', true]
         ]) {
@@ -19161,6 +19168,7 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
             const sources = node._speciesIds || [node.id];
             for (const [label, field, numeric] of [
                 ['Associations from annotations', 'complexes', false],
+                ['Complexes (from annotations)', 'complexes', false],
                 ['Mentions other proteins', 'outgoing', true],
                 ['Mentioned by other proteins', 'incoming', true]
             ]) {
@@ -22836,12 +22844,13 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
         } catch(error) { if(error.name!=='NotFoundError') console.warn('Could not list protein models',error); }
         if (directory!==openedSessionDirectory) return;
         sessionProteinModels=models.sort((a,b)=>a.name.localeCompare(b.name)); renderOpenFilesList();
+        window.StringScapeCellLandscape?.setModels(sessionProteinModels);
     }
 
-    async function openSessionProteinModel(name) {
+    async function openSessionProteinModel(name, pane = 'primary') {
         const model=sessionProteinModels.find(item=>item.name===name);
         if (!model) throw Error('Protein model not found in the current session.');
-        openProteinModeller(); const frame=document.querySelector('#protein-modeller-view iframe');
+        openProteinModeller({},pane); const frame=document.querySelector(pane==='secondary'?'#secondary-protein-modeller-view iframe':'#protein-modeller-view iframe');
         const deadline=Date.now()+30000;
         while ((!frame.contentWindow?.stringScapeReady || !frame.contentWindow?.batchBridge) && Date.now()<deadline) await new Promise(resolve=>setTimeout(resolve,100));
         const win=frame.contentWindow;
@@ -22854,6 +22863,29 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
         } finally { frame.loadingSessionProteinModel=false; }
         return {status:'success',name,message:'Protein model loaded in the modeller view.'};
     }
+
+    window.StringScapeCellLandscape?.setActions({
+        async openModel(model,pane){await openSessionProteinModel(model.name,pane);},
+        async selectProteins(model) {
+            const file=await (await model.handle.getFileHandle('result.json')).getFile();
+            const result=JSON.parse(await file.text());
+            const normalize=value=>String(value||'').trim().toUpperCase().replace(/^AF[-_]/,'').replace(/[-_]F\d+$/,'');
+            const wanted=new Set([
+                ...(result.proteinSources?.chains||[]).flatMap(chain=>(chain.sources||[]).map(source=>source.accession)),
+                ...(result.residues||[]).map(residue=>residue.predictionAccession)
+            ].map(normalize).filter(value=>/^(?:[OPQ][0-9][A-Z0-9]{3}[0-9]|[A-NR-Z][0-9](?:[A-Z][A-Z0-9]{2}[0-9]){1,2})(?:-\d+)?$/.test(value)));
+            if(!wanted.size)throw Error('This saved model does not identify its proteins.');
+            const matched=new Set(),ids=[];
+            for(const id of proteinMetadata.keys()) {
+                const aliases=[getPreferredUniProtAliasForProtein(id),...(aliasData.get(id)||[]).map(entry=>entry.alias)];
+                const hits=aliases.map(normalize).filter(alias=>wanted.has(alias));
+                if(hits.length){ids.push(id);hits.forEach(hit=>matched.add(hit));}
+            }
+            if(!ids.length)throw Error('None of this model’s proteins could be matched to the current network.');
+            setSelectionTargetMode('nodes');selectNodes(ids.map(id=>({id})),false,'Cell landscape complex');draw();
+            return matched.size<wanted.size?`Selected ${ids.length} network protein(s); ${wanted.size-matched.size} model identifier(s) could not be matched.`:`Selected ${ids.length} network protein(s).`;
+        }
+    });
 
     async function maybeSaveSessionProteinModel(frame) {
         const directory=openedSessionDirectory, win=frame.contentWindow;
@@ -22886,7 +22918,7 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
                 await write('thumbnail.png',thumbnail);
             }
             await write('model-title.json',JSON.stringify({title:safeTitle||null}));
-            await write('result.json',JSON.stringify({name,title:safeTitle||null,completedAt:new Date().toISOString(),saveMode:'most',scores:result.scores,proteinSources:result.proteinSources,residues:result.residues,settings:result.settings,inputs:{description:win.document.getElementById('referenceSearchInput').value,pdb_ids:win.document.getElementById('pdbInput1').value,uniprot_ids:win.document.getElementById('pdbInput2').value}}));
+            await write('result.json',JSON.stringify({name,title:safeTitle||null,completedAt:new Date().toISOString(),saveMode:'most',imageInfo:result.imageInfo,scores:result.scores,proteinSources:result.proteinSources,residues:result.residues,settings:result.settings,inputs:{description:win.document.getElementById('referenceSearchInput').value,pdb_ids:win.document.getElementById('pdbInput1').value,uniprot_ids:win.document.getElementById('pdbInput2').value}}));
             frame.savedProteinModelGeneration=generation; await refreshSessionProteinModels();
         } catch(error) {
             frame.savedProteinModelGeneration=generation;
@@ -23810,7 +23842,8 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
             container.append("div").attr("class", "view-menu-header").style("font-size", "14px").text("Structures and Genome");
             createBtn({ id: 'Protein Complex Structures', name: 'Structures' });
             createBtn({ id: 'Genome', name: 'Genome' });
-            createBtn({ id: 'Protein modeller', name: 'Protein modeller' });
+            createBtn({ id: 'Protein modeller', name: 'Protein modeller' }).style('grid-column', collections.size > 10 ? '1' : null);
+            createBtn({ id: 'Cell landscape', name: 'Cell landscape' });
 
             // 4. Collections Section
             container.append("div").attr("class", "view-menu-header").style("font-size", "14px").text("Collections");
@@ -23881,6 +23914,8 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
         const currentIsGraph = currentViewId === 'pie_chart' || currentViewId === 'histogram' || currentViewId === 'Venn Diagram' || currentViewId === 'Scatter Plot' || currentViewId === 'Mind Map' || currentViewId === 'Embeddings';
         const targetIsGraph = viewId === 'pie_chart' || viewId === 'histogram' || viewId === 'Venn Diagram' || viewId === 'Scatter Plot' || viewId === 'Mind Map' || viewId === 'Embeddings';
         const targetIsStructures = viewId === 'Protein Complex Structures';
+        window.StringScapeCellLandscape?.setVisible(viewId === 'Cell landscape');
+        document.body.classList.toggle('cell-landscape-view-active',viewId === 'Cell landscape');
         window.StringScapeGenome?.setVisible(viewId === 'Genome');
 
         if (currentViewId === 'Venn Diagram' && viewId !== 'Venn Diagram') {
@@ -23912,6 +23947,11 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
         document.body.classList.remove('protein-modeller-view-active');
         const modellerView = document.getElementById('protein-modeller-view');
         if (modellerView) modellerView.style.display = 'none';
+        if (viewId === 'Cell landscape') {
+            closeWelcomeOverlay();currentViewId=viewId;closeProteinComplexStructureOverlay();
+            setProteinComplexStructuresVisibility(false);setRightPanelMinimized(true);updateChartPlotControls();
+            d3.select('#current-view-label').text('Cell landscape');updateViewMenu();return;
+        }
         if (viewId === 'Genome') {
             closeWelcomeOverlay();
             currentViewId = viewId;
@@ -26863,7 +26903,7 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
 
     function renderSecondaryView() {
         if (!splitViewOpen || !secondaryCanvas) return;
-        if (secondaryViewId === 'Protein Complex Structures' || secondaryViewId === 'Protein modeller' || secondaryViewId === 'Genome') return;
+        if (secondaryViewId === 'Protein Complex Structures' || secondaryViewId === 'Protein modeller' || secondaryViewId === 'Cell landscape' || secondaryViewId === 'Genome') return;
         if (secondaryRenderInProgress) return;
         secondaryRenderQueued = false;
         secondaryRenderInProgress = true;
@@ -32014,6 +32054,14 @@ Motility without chemotaxis => (flagell* OR cili* OR motility OR motile) AND NOT
         bindClick(document.getElementById('protein-info-close-btn'), () => closeProteinInfoBox());
         bindClick(document.getElementById('mind-map-grow-btn'), () => modifySelection(1, { actor: 'Human' }));
         bindClick(document.getElementById('mind-map-shrink-btn'), () => modifySelection(-1));
+        bindClick(document.getElementById('info-box-toggle'), () => {
+            const box=document.getElementById('info-box'),button=document.getElementById('info-box-toggle');
+            const minimized=box.classList.toggle('info-box-minimized');
+            button.setAttribute('aria-expanded',String(!minimized));
+            button.setAttribute('aria-label',minimized?'Expand selection info':'Minimise selection info');
+            button.title=button.getAttribute('aria-label');
+            button.querySelector('i').className=`fa-solid fa-chevron-${minimized?'up':'down'}`;
+        });
 
         const proteinInfoBox = document.getElementById('protein-info-box');
         const resizeHandle = document.getElementById('protein-info-resize-handle');
