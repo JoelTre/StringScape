@@ -25,6 +25,20 @@
             color: #F3F4F6;
             font-family: system-ui, -apple-system, sans-serif;
         }
+        #themeToggle { width: 2.5rem; height: 2.5rem; flex: none; display: grid; place-items: center; border: 1px solid rgba(150,150,150,.4); border-radius: 50%; color: #9ca3af; background: transparent; transition: background .2s, transform .2s; }
+        #themeToggle:hover { transform: scale(1.08); }
+        body.light-mode { color-scheme: light; background: #ffffff; color: #172033; }
+        body.light-mode header { background: rgba(248,250,252,.95); border-color: #cbd5e1; }
+        body.light-mode #themeToggle, body.light-mode .text-gray-400, body.light-mode .text-gray-500 { color: #475569; }
+        body.light-mode .text-white, body.light-mode .text-gray-100 { color: #172033; }
+        body.light-mode .bg-gray-800 { background-color: #e2e8f0; }
+        body.light-mode .bg-gray-900 { background-color: #f8fafc; }
+        body.light-mode .border-gray-700, body.light-mode .border-gray-800, body.light-mode .border-gray-900 { border-color: #cbd5e1; }
+        body.light-mode footer { background: #e2e8f0; }
+        body.light-mode .text-emerald-400 { color: #047857; }
+        body.light-mode .text-blue-400 { color: #1d4ed8; }
+        body.light-mode .text-purple-400 { color: #7e22ce; }
+        body.light-mode a.bg-gray-800:hover { background-color: #cbd5e1; }
         .gradient-text {
             background: linear-gradient(135deg, #60A5FA 0%, #2eccbf 100%);
             -webkit-background-clip: text;
@@ -76,9 +90,11 @@
             </svg>
 
             <span class="text-3xl font-black tracking-tight gradient-text ml-0.5 py-1 leading-normal">StringScape</span>
-            <span class="bg-gray-800 text-xs text-gray-400 px-2 py-0.5 rounded-full border border-gray-700">Beta 1.0</span>
+            <span class="hidden sm:inline-block bg-gray-800 text-xs text-gray-400 px-2 py-0.5 rounded-full border border-gray-700 whitespace-nowrap">Beta 1.0</span>
+            </a>
         </div>
-        <nav class="hidden md:flex space-x-8 text-sm font-medium text-gray-400">
+        <div class="flex items-center gap-6">
+        <nav class="hidden min-[1100px]:flex space-x-8 text-sm font-medium text-gray-400">
             <a href="https://stringscape.net/protein_modeller" class="hover:text-[#6dc5ff] transition-colors"><i class="fa-solid fa-circle-nodes mr-1"></i> Protein Modeller</a>
             <a href="https://joeltre.github.io/StringScape/Articles" class="hover:text-[#6dc5ff] transition-colors"><i class="fa-solid fa-book-open mr-1"></i> Articles</a>
             <a href="https://stringscape.net/contact" class="hover:text-[#6dc5ff] transition-colors"><i class="fa-solid fa-envelope mr-1"></i> Contact</a>
@@ -86,26 +102,32 @@
             <a href="https://x.com/StringScapeApp" target="_blank" class="hover:text-[#6dc5ff] transition-colors"><i class="fa-brands fa-x-twitter mr-1"></i> X</a>
             <a href="https://www.youtube.com/@StringScape_app" target="_blank" class="hover:text-[#6dc5ff] transition-colors"><i class="fa-brands fa-youtube mr-1"></i> YouTube</a>
         </nav>
+        <button id="themeToggle" type="button" aria-label="Switch to light mode" aria-pressed="false" title="Switch to light mode"><i id="themeToggleIcon" class="fa-solid fa-moon" aria-hidden="true"></i></button>
+        </div>
     </header>
 
-    <section class="reveal-hero max-w-5xl mx-auto text-center pt-24 pb-20 px-6">
+    <section class="reveal-hero max-w-7xl mx-auto pt-8 pb-20 px-6 grid lg:grid-cols-2 gap-10 items-center">
+        <div class="text-center lg:text-left">
         <h1 class="text-4xl md:text-6xl font-extrabold tracking-tight text-white leading-tight mb-6">
-            A high-performance, open-source, webapp for visualizing data from the <span class="gradient-text">STRING database</span>.
+            An open-source web app for visualizing <span class="inline-block"><span class="gradient-text inline-block pb-2 -mb-2">cell biology</span>.</span>
         </h1>
         <p class="text-lg md:text-xl text-gray-400 max-w-3xl mx-auto mb-10 leading-relaxed">
-            Bridge the gap between raw interactome data and publication-quality visual insights.
+            Bridge the gap between raw bioinformatic data and publication-quality visual insights.
         </p>
-        <div class="flex flex-col sm:flex-row justify-center items-center gap-4">
+        <div class="flex flex-col sm:flex-row flex-wrap justify-center lg:justify-start items-center gap-4">
             <a href="https://joeltre.github.io/StringScape/app" target="_blank" class="bg-gradient-to-r from-blue-500 to-[#2eccbf] text-slate-950 font-bold px-8 py-4 rounded-full shadow-lg shadow-emerald-500/20 transition-all duration-300 flex items-center gap-3 group hover-wobble">
                 Open StringScape 
                 <i class="fa-solid fa-arrow-up-right-from-square text-sm transition-transform"></i>
             </a>
             
-            <a href="https://github.com/JoelTre/StringScape/tree/main" target="_blank" class="bg-gray-900 border border-gray-800 text-gray-300 font-medium px-8 py-4 rounded-full hover:bg-gray-800 transition-all duration-300 flex items-center gap-3 group hover-wobble">
-                View Source Code 
+            <a href="https://stringscape.net/protein_modeller" target="_blank" class="bg-gradient-to-r from-blue-500 to-[#2eccbf] text-slate-950 font-bold px-8 py-4 rounded-full shadow-lg shadow-emerald-500/20 transition-all duration-300 flex items-center gap-3 group hover-wobble">
+                Open Protein Modeller
                 <i class="fa-solid fa-arrow-up-right-from-square text-sm transition-transform"></i>
             </a>
+
         </div>
+        </div>
+        <img src="images_for_website/Snap-of-E.-coli-ATP-synthase.png" alt="E. coli ATP synthase" class="w-full max-w-2xl mx-auto h-auto rounded-2xl">
     </section>
 
     <main class="max-w-6xl mx-auto px-6 pb-32 space-y-32">
@@ -115,7 +137,7 @@
                 <div class="text-emerald-400 text-sm font-semibold tracking-wider uppercase">High-Performance</div>
                 <h2 class="text-3xl font-bold text-white">Interactive Biological Networks</h2>
                 <p class="text-gray-400 leading-relaxed">
-                    View and explore the full STRING network from any species. The app runs compute-heavy tasks on your local GPU, making it super fast and responsive.
+                    View and explore the full STRING network from any species. The app runs compute-heavy tasks on your local GPU.
                 </p>
             </div>
             <div class="bg-gray-900 border border-gray-800 aspect-video rounded-2xl flex items-center justify-center overflow-hidden shadow-2xl relative group">
@@ -125,6 +147,73 @@
 
         <section class="reveal-right grid md:grid-cols-2 gap-12 items-center md:flex-row-reverse">
             <div class="space-y-4 md:order-2">
+                <div class="text-blue-400 text-sm font-semibold tracking-wider uppercase">Visualize structures</div>
+                <h2 class="text-3xl font-bold text-white">Protein modeller</h2>
+                <p class="text-gray-400 leading-relaxed">
+                    Build all-atom models of protein complexes to see how the proteins interact in 3D space. The protein modeller builds models using data from the Protein Data Bank and the AlphaFold Database. UniProt sequence annotations, including mutation data, can be easily mapped onto the models to visually understand where things are placed.
+                </p>
+            </div>
+            <div class="bg-gray-900 border border-gray-800 aspect-video rounded-2xl flex items-center justify-center overflow-hidden shadow-2xl relative group">
+                <img src="images_for_website/Protein_modeller.jpg" alt="Complex Structures Dashboard" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500">
+            </div>
+        </section>
+
+        <section class="reveal-left grid md:grid-cols-2 gap-12 items-center">
+            <div class="space-y-4">
+                <div class="text-emerald-400 text-sm font-semibold tracking-wider uppercase">Visualise genes</div>
+                <h2 class="text-3xl font-bold text-white">Genome explorer</h2>
+                <p class="text-gray-400 leading-relaxed">
+                    Browse the full genome of the species and adjust the focus level to see individual gene clusters and gene sequences. See the mapping between a gene's DNA sequence, RNA sequence, spliced mRNA sequence, and protein amino acid sequence.
+                </p>
+            </div>
+            <div class="bg-gray-900 border border-gray-800 aspect-video rounded-2xl flex items-center justify-center overflow-hidden shadow-2xl relative group">
+                <img src="images_for_website/Genome.png" alt="Genome explorer" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500">
+            </div>
+        </section>
+
+        <section class="reveal-left grid md:grid-cols-2 gap-12 items-center">
+            <div class="space-y-4 md:order-2">
+                <div class="text-emerald-400 text-sm font-semibold tracking-wider uppercase">Seamless workflow integration</div>
+                <h2 class="text-3xl font-bold text-white">Useful Links and Export Options</h2>
+                <p class="text-gray-400 leading-relaxed">
+                    The app has links to useful information on other websites such as STRING, IntAct, UniProt, NCBI, the Protein Data Bank, and relevant PubMed papers. Export publication-quality images of any view alongside organized spreadsheets of data subsets. Other export options include FASTA and JSON.
+                </p>
+            </div>
+            <div class="bg-gray-900 border border-gray-800 aspect-video rounded-2xl flex items-center justify-center overflow-hidden shadow-2xl relative group">
+                <img src="images_for_website/Links_image.png" alt="Useful Links" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500">
+            </div>
+        </section>
+
+        <section class="reveal-right grid md:grid-cols-2 gap-12 items-center md:flex-row-reverse">
+            <div class="space-y-4">
+                <div class="text-blue-400 text-sm font-semibold tracking-wider uppercase">In-Browser Compute</div>
+                <h2 class="text-3xl font-bold text-white">Secure Python Environment</h2>
+                <p class="text-gray-400 leading-relaxed">
+                    Run advanced analysis natively utilizing an integrated Python/pyodide environment These scripts can also be used to perform actions in the app via the StringScape API.
+                </p>
+            </div>
+            <div class="bg-gray-900 border border-gray-800 aspect-video rounded-2xl flex items-center justify-center overflow-hidden shadow-2xl relative group">
+                <img src="images_for_website/Python_console.png" alt="Python Console UI" class="w-full h-full object-cover object-right group-hover:scale-105 transition-transform duration-500">
+            </div>
+        </section>
+
+       
+
+        <section class="reveal-left grid md:grid-cols-2 gap-12 items-center">
+            <div class="space-y-4 md:order-2">
+                <div class="text-purple-400 text-sm font-semibold tracking-wider uppercase">Privacy First AI</div>
+                <h2 class="text-3xl font-bold text-white">Integrated AI Research Agent</h2>
+                <p class="text-gray-400 leading-relaxed">
+                    The AI agent can answer questions about the data and perform actions in the app on your behalf. Optionally connect local LLMs via LM Studio for private, free, unlimited AI compute.
+                </p>
+            </div>
+            <div class="bg-gray-900 border border-gray-800 aspect-video rounded-2xl flex items-center justify-center overflow-hidden shadow-2xl relative group">
+                <img src="images_for_website/AI_agent.png" alt="Python Console UI" class="w-full h-full object-cover object-right group-hover:scale-105 transition-transform duration-500">
+            </div>
+        </section>
+
+        <section class="reveal-right grid md:grid-cols-2 gap-12 items-center md:flex-row-reverse">
+            <div class="space-y-4">
                 <div class="text-blue-400 text-sm font-semibold tracking-wider uppercase">Data Intelligence</div>
                 <h2 class="text-3xl font-bold text-white">Synchronized Views & Variables</h2>
                 <p class="text-gray-400 leading-relaxed">
@@ -137,7 +226,7 @@
         </section>
 
         <section class="reveal-left grid md:grid-cols-2 gap-12 items-center">
-            <div class="space-y-4">
+            <div class="space-y-4 md:order-2">
                 <div class="text-emerald-400 text-sm font-semibold tracking-wider uppercase">Dimensionality Reduction</div>
                 <h2 class="text-3xl font-bold text-white">Visualize High-Dimensional Embeddings</h2>
                 <p class="text-gray-400 leading-relaxed">
@@ -145,61 +234,7 @@
                 </p>
             </div>
             <div class="bg-gray-900 border border-gray-800 aspect-video rounded-2xl flex items-center justify-center overflow-hidden shadow-2xl relative group">
-                <img src="images_for_website/UMAP_P_nicotianae.png" alt="UMAP Embeddings Space" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500">
-            </div>
-        </section>
-
-        <section class="reveal-right grid md:grid-cols-2 gap-12 items-center md:flex-row-reverse">
-            <div class="space-y-4 md:order-2">
-                <div class="text-blue-400 text-sm font-semibold tracking-wider uppercase">Visualize structures</div>
-                <h2 class="text-3xl font-bold text-white">Complex Structures Dashboard</h2>
-                <p class="text-gray-400 leading-relaxed">
-                    View protein complex structures in an embedded Mol* viewer, allowing you to see how the proteins interact in 3D space.
-                </p>
-            </div>
-            <div class="bg-gray-900 border border-gray-800 aspect-video rounded-2xl flex items-center justify-center overflow-hidden shadow-2xl relative group">
-                <img src="images_for_website/Complex_dashboard.png" alt="Complex Structures Dashboard" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500">
-            </div>
-        </section>
-
-        <section class="reveal-left grid md:grid-cols-2 gap-12 items-center">
-            <div class="space-y-4">
-                <div class="text-emerald-400 text-sm font-semibold tracking-wider uppercase">Seamless workflow integration</div>
-                <h2 class="text-3xl font-bold text-white">Useful Links and Export Options</h2>
-                <p class="text-gray-400 leading-relaxed">
-                    Export publication-quality images of any view alongside organized spreadsheets of data subsets. Other export options include FASTA and JSON (for submission to the AlphaFold Server). The app also has links to useful information on other websites such as STRING, IntAct, UniProt, NCBI, the Protein Data Bank, and relevant PubMed papers.
-                </p>
-            </div>
-            <div class="bg-gray-900 border border-gray-800 aspect-video rounded-2xl flex items-center justify-center overflow-hidden shadow-2xl relative group">
-                <img src="images_for_website/Links_image.png" alt="Useful Links" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500">
-            </div>
-        </section>
-
-        <section class="reveal-right grid md:grid-cols-2 gap-12 items-center md:flex-row-reverse">
-            <div class="space-y-4 md:order-2">
-                <div class="text-blue-400 text-sm font-semibold tracking-wider uppercase">In-Browser Compute</div>
-                <h2 class="text-3xl font-bold text-white">Secure Sandbox Python Environment</h2>
-                <p class="text-gray-400 leading-relaxed">
-                    Run advanced analysis natively utilizing an integrated Python/pyodide environment These scripts can also be used to perform actions in the app via the StringScape API.
-                </p>
-            </div>
-            <div class="bg-gray-900 border border-gray-800 aspect-video rounded-2xl flex items-center justify-center overflow-hidden shadow-2xl relative group">
-                <img src="images_for_website/Python_console.png" alt="Python Console UI" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500">
-            </div>
-        </section>
-
-       
-
-        <section class="reveal-left grid md:grid-cols-2 gap-12 items-center">
-            <div class="space-y-4">
-                <div class="text-purple-400 text-sm font-semibold tracking-wider uppercase">Privacy First AI</div>
-                <h2 class="text-3xl font-bold text-white">Integrated AI Research Agent</h2>
-                <p class="text-gray-400 leading-relaxed">
-                    Connect local LLMs via LM Studio for private, free, unlimited AI compute. The agent can answer questions about the data, create interactive guides, and perform actions in the app on your behalf.
-                </p>
-            </div>
-            <div class="bg-gray-900 border border-gray-800 aspect-video rounded-2xl flex items-center justify-center overflow-hidden shadow-2xl relative group">
-                <img src="images_for_website/AI_agent.png" alt="Python Console UI" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500">
+                <img src="images_for_website/UMAP.png" alt="UMAP Embeddings Space" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500">
             </div>
         </section>
 
@@ -220,6 +255,20 @@
     </footer>
 
     <script>
+        const themeToggle = document.getElementById('themeToggle');
+        function setLightMode(enabled) {
+            document.body.classList.toggle('light-mode', enabled);
+            themeToggle.setAttribute('aria-pressed', String(enabled));
+            themeToggle.setAttribute('aria-label', enabled ? 'Switch to dark mode' : 'Switch to light mode');
+            themeToggle.title = themeToggle.getAttribute('aria-label');
+            document.getElementById('themeToggleIcon').className = `fa-solid fa-${enabled ? 'sun' : 'moon'}`;
+            try { localStorage.setItem('stringscape-light-mode', enabled ? '1' : '0'); } catch (_) { /* Storage may be disabled. */ }
+        }
+        let savedLightMode = false;
+        try { savedLightMode = localStorage.getItem('stringscape-light-mode') === '1'; } catch (_) { /* Use dark mode. */ }
+        setLightMode(savedLightMode);
+        themeToggle.addEventListener('click', () => setLightMode(!document.body.classList.contains('light-mode')));
+
         const sr = ScrollReveal({
             distance: '60px',
             duration: 1000,
