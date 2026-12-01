@@ -118,7 +118,7 @@
         
         #ui-layer { 
             position: absolute; left: 0; top: 0; bottom: 0; z-index: 20; 
-            background: var(--surface-color); width: 320px; padding: 20px; 
+            background: var(--surface-color); width: 320px; padding: 20px 12px; 
             border-right: 1px solid var(--border-color); box-shadow: 4px 0 15px var(--shadow-color);
             transition: transform 0.4s cubic-bezier(0.4, 0, 0.2, 1); 
             box-sizing: border-box; display: flex; flex-direction: column;
@@ -311,6 +311,10 @@
             align-items: center;
             justify-content: flex-end;
             width: 100%;
+        }
+        body:has(#right-panel.minimized) #right-lower-stack:has(#info-box.info-box-minimized) #ai-launch-buttons {
+            flex-direction: column;
+            align-items: flex-end;
         }
         #ask-ai-btn,
         #ai-history-launch-btn,
@@ -1969,11 +1973,44 @@
         }
 
         #view-selector-row {
-            display: flex;
+            display: grid;
+            grid-template-columns: 1fr auto 1fr;
             align-items: flex-end;
-            justify-content: center;
             gap: 10px;
             width: 100%;
+        }
+        #view-selector-row > #view-selector-box { grid-column: 2; }
+        #view-selector-row > #protein-info-toggle-btn { grid-column: 3; justify-self: start; }
+
+        body:not(.split-view-active) {
+            --view-left-edge: 320px;
+            --view-right-inset: calc(320px + var(--ai-panel-offset));
+            --view-panel-shift: calc((var(--view-left-edge) - var(--view-right-inset)) / 2);
+        }
+        body:not(.split-view-active):has(#ui-layer.minimized) {
+            --view-left-edge: 10px;
+        }
+        body:not(.split-view-active):has(#right-panel.minimized) {
+            --view-right-inset: calc(10px + var(--ai-panel-offset));
+        }
+        body:not(.split-view-active) #view-selector-row {
+            transform: translateX(var(--view-panel-shift));
+            transition: transform 0.4s cubic-bezier(0.4, 0, 0.2, 1);
+        }
+        body:not(.split-view-active) :is(#scatter-controls, #venn-controls, #chart-plot-controls, #mind-map-controls, #embeddings-controls) {
+            left: calc(50% + var(--view-panel-shift)) !important;
+            transition: left 0.4s cubic-bezier(0.4, 0, 0.2, 1);
+        }
+        body:not(.split-view-active):has(:is(#venn-controls, #chart-plot-controls)[style*="display: flex"]) #network {
+            transform: translateX(var(--view-panel-shift));
+        }
+        body:not(.split-view-active):has(#scatter-controls[style*="display: block"]) #network {
+            /* The scatter plot's left margin is 80px wider than its right. */
+            transform: translateX(calc(var(--view-panel-shift) - 40px));
+        }
+        body:not(.split-view-active) :is(#embeddings-plot, #embeddings-empty) {
+            translate: var(--view-panel-shift) 0;
+            transition: translate 0.4s cubic-bezier(0.4, 0, 0.2, 1);
         }
 
         #protein-info-toggle-btn {
@@ -2969,6 +3006,24 @@
             opacity: 0.45;
         }
 
+        #mind-map-controls, #embeddings-controls {
+            box-sizing: border-box;
+            background: var(--surface-color);
+        }
+        #mind-map-controls :is(select, .app-variable-trigger, button),
+        #embeddings-controls :is(.link-direction-toggle, #embeddings-download-png) {
+            box-sizing: border-box;
+            height: 36px;
+            border-radius: 8px;
+        }
+        #mind-map-controls .app-variable-trigger { margin: 6px 0 0; }
+        #mindMapClusterSizeToggle, #embeddings-download-png {
+            background: var(--button-bg-hover);
+            border-color: var(--border-color);
+        }
+        #embeddingTypeToggle .link-direction-option,
+        #embeddingDimensionToggle .link-direction-option { border-radius: 6px; }
+
         @media (max-width: 1200px) {
             #venn-controls {
                 width: min(420px, 82vw);
@@ -3435,6 +3490,10 @@
             border-radius: 10px; line-height: 1.6; position: relative; z-index: 210;
         }
         .modal a { color: #4caf50; text-decoration: none; }
+        #guideModal .modal-content, #aboutModal .modal-content { max-width: 700px; }
+        #guideModal details summary { cursor: pointer; font-weight: bold; display: flex; align-items: center; gap: 6px; list-style: none; }
+        #guideModal details summary::-webkit-details-marker { display: none; }
+        #guideModal details[open] summary i { transform: rotate(180deg); }
 
         /* Notification Styles */
         .notification-layer {
@@ -3900,9 +3959,14 @@
         }
         #ui-content .panel-section-heading[aria-expanded="true"],
         body[data-app-mode="light"] #ui-content .panel-section-heading[aria-expanded="true"] {
-            background-color: var(--accent-color);
-            border-color: var(--accent-color);
+            background-color: color-mix(in srgb, var(--accent-color) 70%, #333);
+            border-color: color-mix(in srgb, var(--accent-color) 70%, #333);
             color: #fff;
+        }
+        body[data-app-mode="light"] #ui-content .panel-section-heading[aria-expanded="true"] {
+            background-color: color-mix(in srgb, var(--accent-color) 30%, white);
+            border-color: transparent;
+            color: #345c70;
         }
         body[data-app-mode="light"] #more-toggle {
             color: var(--text-color);
@@ -4443,7 +4507,7 @@
         #desktop-connection-controls {
             position: absolute;
             top: 10px;
-            right: calc(100% + 45px);
+            right: calc(100% + 41px);
             z-index: 30;
             display: flex;
             align-items: stretch;
@@ -4451,7 +4515,9 @@
         }
         #split-view-btn, #remote-connect-toolbar-btn {
             width: auto;
-            padding: 15px 12px;
+            height: 45px;
+            box-sizing: border-box;
+            padding: 0 12px;
             border-radius: 6px;
             margin: 0;
             background: var(--button-bg);
@@ -5050,24 +5116,23 @@
             background: #777;
         }
 
-        #ui-content {
+        #ui-content, #guideModal .modal-content {
             --sidebar-scrollbar-color: var(--button-bg);
             scrollbar-width: thin;
             scrollbar-color: var(--sidebar-scrollbar-color) transparent;
         }
-        body[data-app-mode="light"] #ui-content {
+        body[data-app-mode="light"] #ui-content, body[data-app-mode="light"] #guideModal .modal-content {
             --sidebar-scrollbar-color: var(--surface-color-panel-alt);
         }
-        #ui-content::-webkit-scrollbar { width: 6px; }
-        #ui-content::-webkit-scrollbar-track { background: transparent; }
-        #ui-content::-webkit-scrollbar-thumb {
+        #ui-content::-webkit-scrollbar, #guideModal .modal-content::-webkit-scrollbar { width: 6px; }
+        #ui-content::-webkit-scrollbar-track, #guideModal .modal-content::-webkit-scrollbar-track { background: transparent; }
+        #ui-content::-webkit-scrollbar-thumb, #guideModal .modal-content::-webkit-scrollbar-thumb {
             background: var(--sidebar-scrollbar-color);
             border-radius: 3px;
         }
-        #ui-content::-webkit-scrollbar-thumb:hover { background: var(--button-bg-hover); }
+        #ui-content::-webkit-scrollbar-thumb:hover, #guideModal .modal-content::-webkit-scrollbar-thumb:hover { background: var(--button-bg-hover); }
 
         #aboutModal .modal-content {
-            max-height: 60vh;
             scrollbar-width: thin;
             scrollbar-color: var(--button-bg) transparent;
         }
@@ -5502,7 +5567,7 @@
         </div>
 
         <hr class="dropdown-divider">
-        <span class="dropdown-toggle panel-section-heading">Nodes <i class="fa-solid fa-chevron-down" aria-hidden="true"></i></span>
+        <span class="dropdown-toggle panel-section-heading">Nodes (proteins) <i class="fa-solid fa-chevron-down" aria-hidden="true"></i></span>
         <div id="nodes-drop" class="dropdown-content">
             <div id="network-merge-controls" style="display:none; margin-bottom:12px;">
                 <button type="button" id="mergeNetworksBtn" class="action-btn" style="width:100%; text-align:center; justify-content:center;">Merge Networks</button>
@@ -5845,19 +5910,13 @@
         <p>2. Click ‘Go to download page’ → Download one of the Interaction Data files (I recommend ...protein.physical.links.detailed...) and one or more of the Accessory Data files (I recommend downloading all except the last three). Move these files to your desired location.</p>
         <p>3. Open Interaction Data files and one or more of the Accessory Data files in this app.</p>
         <p>4. Click ‘Build Network’.</p>
-        <p style="font-size:0.9em; color: var(--muted-text-color);">When analytics is enabled, StringScape sends anonymous usage and performance information to Cloudflare, including the page you’re visiting, how long it took to load, how quickly it responds to your interactions, your browser, operating system, device type (desktop or mobile), country, and the referring page URL when available.</p>
-        <label class="analytics-toggle-row" style="font-size:1.1em;">
-            <span>Allow anonymous analytics</span>
-            <input id="analytics-toggle" type="checkbox" role="switch" checked aria-describedby="analytics-preference-status">
-        </label>
-        <p id="analytics-preference-status" role="status" style="font-size:0.9em; color: var(--muted-text-color);"></p>
         <hr style="border:0; border-top:1px solid var(--border-color);">
-        <p style="font-size:0.9em; color: var(--muted-text-color);">
+        <p style="font-size:0.9em;">
         <b>App basics:</b><br>
             The app displays network graphs of nodes (representing proteins) and links/edges (representing connections between proteins, such as physical interactions). The nodes and links have data associated with them in the form of variables. You can change the size or colour of the nodes and links based on these variables. You can also visualise the variables as graphs (hover over “Full Network” at the bottom to see the view menu). 
         </p>
 
-        <p style="font-size:0.9em; color: var(--muted-text-color);">
+        <p style="font-size:0.9em;">
             <b>Shortcuts and Hotkeys:</b><br>
             • Spacebar → Toggle physics<br>
             • F → Toggle between Full Network and previous view<br>
@@ -5876,12 +5935,23 @@
             • Backspace → With your mouse hovered over the main part of the screen (the canvas), backspace goes back to the previous view (e.g., from a graph view back to the Full Network view)
         </p>
 
-        <p style="font-size:0.9em;">
-            <b>Using custom files (advanced)</b><br>
+        <p style="font-size:0.9em;"><b>Analytics</b><br>
+            When analytics is enabled, StringScape sends anonymous usage and performance information to Cloudflare, including the page you’re visiting, how long it took to load, how quickly it responds to your interactions, your browser, operating system, device type (desktop or mobile), country, and the referring page URL when available.
+        </p>
+        <label class="analytics-toggle-row" style="font-size:1.1em;">
+            <span>Allow anonymous analytics</span>
+            <input id="analytics-toggle" type="checkbox" role="switch" checked aria-describedby="analytics-preference-status">
+        </label>
+        <p id="analytics-preference-status" role="status" style="font-size:0.9em;"></p>
+
+        <details style="font-size:0.9em; margin: 1em 0;">
+            <summary>Using custom files (advanced) <i class="fa-solid fa-chevron-down" aria-hidden="true"></i></summary>
+            <p>
             Custom files can be used in this app. For custom link files, the first two columns should list pairs of nodes that are linked/connected. The other columns can contain data on any variables associated with the links.<br><br>
             For custom node info files, the first column should have the node ID (matching the node IDs in the links file), and the other columns can contain data on any variables associated with the nodes. Files for variables with a hierarchical nature should have one column heading containing the word “parent” and another column heading containing the word “child” with the rows of the columns containing the variable category names. Upload a separate file assigning each network node to a category (i.e., assigning each network node to a mind map node). <br><br>
             The app accepts CSV, TSV, Pipe-separated, semicolon-separated, Space-separated, and .h5 files.
-        </p>
+            </p>
+        </details>
         <button class="btn-secondary about-stringscape-btn" style="margin-bottom: auto; width: 100%;">About StringScape</button>
     </div>
 </div>

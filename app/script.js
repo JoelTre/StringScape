@@ -10077,8 +10077,13 @@ self.onmessage = async (event) => {
             for (let i = 0; i < points.length; i++) {
                 const path = voronoi.renderCell(i);
                 if (!path) continue;
+                const cell = new Path2D(path);
                 lctx.fillStyle = colors[i];
-                lctx.fill(new Path2D(path));
+                // Overlap adjacent fills slightly to hide antialiased seams.
+                lctx.strokeStyle = colors[i];
+                lctx.lineWidth = 1;
+                lctx.stroke(cell);
+                lctx.fill(cell);
             }
         }
 
@@ -12742,7 +12747,7 @@ fn computeMain(@builtin(global_invocation_id) gid: vec3<u32>) {
 
         const rect = (renderingSecondaryView ? secondaryCanvas : canvas).getBoundingClientRect();
         controls.style.left = `${rect.left + rect.width / 2}px`;
-        controls.style.top = `${rect.bottom - controls.offsetHeight - 140}px`;
+        controls.style.top = `${rect.bottom - controls.offsetHeight - 72}px`;
         controls.style.transform = 'translateX(-50%)';
 
         if (recenterBtn) {
@@ -13484,7 +13489,7 @@ fn computeMain(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (renderingSecondaryView) {
             const rect = secondaryCanvas.getBoundingClientRect();
             targetControls.style.left = `${rect.left + rect.width / 2}px`;
-            targetControls.style.top = `${rect.bottom - targetControls.offsetHeight - 140}px`;
+            targetControls.style.top = `${rect.bottom - targetControls.offsetHeight - 72}px`;
             targetControls.style.transform = 'translateX(-50%)';
         }
         if (viewId !== 'Venn Diagram') {
@@ -13510,7 +13515,7 @@ fn computeMain(@builtin(global_invocation_id) gid: vec3<u32>) {
 
         const controlRect = (renderingSecondaryView ? secondaryCanvas : canvas).getBoundingClientRect();
         targetControls.style.left = `${controlRect.left + controlRect.width / 2}px`;
-        targetControls.style.top = `${controlRect.bottom - targetControls.offsetHeight - 140}px`;
+        targetControls.style.top = `${controlRect.bottom - targetControls.offsetHeight - 72}px`;
         targetControls.style.transform = 'translateX(-50%)';
 
         if (recenterBtn) {
@@ -13737,7 +13742,7 @@ fn computeMain(@builtin(global_invocation_id) gid: vec3<u32>) {
         const padding = 60;
         const { width, height } = getHistogramPlotDimensions(canvas.width, canvas.height);
         const centerX = canvas.width / 2;
-        const centerY = canvas.height / 2;
+        const centerY = canvas.height / 2 - 25;
         const leftOffset = centerX - width / 2;
         const topOffset = centerY - height / 2;
         const min = d3.min(values), max = d3.max(values);
@@ -14086,13 +14091,13 @@ fn computeMain(@builtin(global_invocation_id) gid: vec3<u32>) {
         const rect = (secondary ? secondaryCanvas : canvas).getBoundingClientRect();
         box.style.width = `${Math.min(460, rect.width * .84)}px`;
         box.style.left = `${rect.left + rect.width / 2}px`;
-        box.style.top = `${rect.bottom - box.offsetHeight - 140}px`;
+        box.style.top = `${rect.bottom - box.offsetHeight - 72}px`;
     }
 
     function getPieWedgeAtPoint(mx, my) {
         if (!window.pieChartWedges?.length) return null;
         const centerX = canvas.width / 2;
-        const centerY = canvas.height / 2;
+        const centerY = canvas.height / 2 - 25;
         const radius = Math.min(canvas.width, canvas.height) / 3.5;
         const dx = mx - centerX;
         const dy = my - centerY;
@@ -22334,6 +22339,28 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
         menu.style.display = 'block';
     }
 
+    function createPieChartColorScale(mode, labels) {
+        let scale;
+        if (mode === 'layer') {
+            scale = label => label === 'Disconnected' ? '#888' : d3.interpolateViridis(1 - ((parseInt(label.split(' ')[1]) - 1) / 10));
+        } else if (mode === 'collection') {
+            scale = label => label === 'No Collection' ? '#444' : getCollectionColorByName(label);
+        } else if (mode === 'paralogues') {
+            scale = label => getCategoricalLegendFillColor('paralogues', label, label === 'No paralogues' ? '#888888' : ensureParalogueColourState().colorScale(label));
+        } else if (mode === 'complex_pdbs_combined') {
+            scale = label => label === 'No complex' ? '#444' : ensureCombinedPdbColorState().colorScale(label);
+        } else if (mode === 'complex_pdbs') {
+            scale = ensureComplexPdbColorState().colorScale;
+        } else if (mode === 'strand') {
+            scale = getGenomeStrandColor;
+        } else if (mode === 'chromosome') {
+            scale = label => getCategoricalLegendFillColor('chromosome', label, getGenomeChromosomeDefaultColor(label));
+        } else {
+            scale = d3.scaleOrdinal(d3.schemeTableau10).domain(labels);
+        }
+        return scale;
+    }
+
     function renderMiniPieChart(container, counts, mode, catScale) {
         console.log("function renderMiniPieChart(container, counts, mode, catScale)")
         const width = 160;
@@ -22348,7 +22375,8 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
         const g = svg.append('g')
             .attr('transform', `translate(${width/2},${height/2})`);
         
-        const data = Array.from(counts.entries()).map(([label, count]) => ({label, count}));
+        const data = Array.from(counts.entries()).sort((a, b) => b[1] - a[1]).map(([label, count]) => ({label, count}));
+        const colorScale = createPieChartColorScale(mode, data.map(d => d.label));
         const pie = d3.pie().value(d => d.count);
         const arc = d3.arc().innerRadius(0).outerRadius(radius);
         
@@ -22357,21 +22385,8 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
             .enter()
             .append('path')
             .attr('d', arc)
-            .attr('fill', (d, i) => {
-                // Use the same color scale as the legend
-                if(mode==='strand')return getGenomeStrandColor(d.data.label);
-                if (mode === 'chromosome') return getCategoricalLegendFillColor(mode,d.data.label,getGenomeChromosomeDefaultColor(d.data.label));
-                if (mode === 'layer') {
-                    return d.data.label === 'Disconnected' ? '#888' : d3.interpolateViridis(1 - ((parseInt(d.data.label.split(' ')[1]) - 1) / 10));
-                } else if (catScale) {
-                    return catScale(d.data.label);
-                } else {
-                    const color = d3.scaleOrdinal(d3.schemeTableau10);
-                    return color(i);
-                }
-            })
-            .attr('stroke', '#222')
-            .attr('stroke-width', 1);
+            .attr('fill', d => colorScale(d.data.label))
+            .attr('stroke-width', 0);
     }
 
     function getMiniChartNavigationTarget(viewId) {
@@ -25455,7 +25470,7 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
             const mx = e.clientX - rect.left;
             const my = e.clientY - rect.top;
             const centerX = canvas.width / 2;
-            const centerY = canvas.height / 2;
+            const centerY = canvas.height / 2 - 25;
             const radius = Math.min(canvas.width, canvas.height) / 3.5;
             
             // Check if click is within pie chart area
@@ -25749,7 +25764,7 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
         const data = Array.from(counts.entries()).sort((a, b) => b[1] - a[1]);
         const total = values.length;
         const centerX = canvas.width / 2;
-        const centerY = canvas.height / 2;
+        const centerY = canvas.height / 2 - 25;
         const radius = Math.min(canvas.width, canvas.height) / 3.5;
         ctx.fillStyle = '#fff';
         ctx.font = 'bold 18px Arial';
@@ -25858,7 +25873,7 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
         
         // Draw pie chart using canvas
         const centerX = canvas.width / 2;
-        const centerY = canvas.height / 2
+        const centerY = canvas.height / 2 - 25
         const radius = Math.min(canvas.width, canvas.height) / 3.5;
         
         const data = Array.from(dataCounts.entries())
@@ -25886,21 +25901,7 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
         ctx.textBaseline = 'alphabetic';
         
         let currentAngle = -Math.PI / 2;
-        let currentCatScale;
-        if (displayMode === 'layer') {
-            currentCatScale = (label) => label === 'Disconnected' ? '#888' : d3.interpolateViridis(1 - ((parseInt(label.split(' ')[1]) - 1) / 10));
-        } else if (displayMode === 'collection') {
-            currentCatScale = (label) => label === 'No Collection' ? '#444' : getCollectionColorByName(label);
-        } else if (displayMode === 'paralogues') {
-            currentCatScale = label => getCategoricalLegendFillColor('paralogues', label,
-                label === 'No paralogues' ? '#888888' : ensureParalogueColourState().colorScale(label));
-        } else if (displayMode === 'complex_pdbs_combined') {
-            currentCatScale = label => label === 'No complex' ? '#444' : ensureCombinedPdbColorState().colorScale(label);
-        } else if (displayMode === 'complex_pdbs') {
-            currentCatScale = ensureComplexPdbColorState().colorScale;
-        } else {
-            currentCatScale = d3.scaleOrdinal(d3.schemeTableau10);
-        }
+        const currentCatScale = createPieChartColorScale(displayMode, data.map(([label]) => label));
         
         // Store wedge data for click handling
         window.pieChartWedges = [];
@@ -25915,7 +25916,7 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
                 ctx.beginPath();
                 ctx.arc(centerX, centerY, radius, currentAngle, currentAngle + sliceAngle);
                 ctx.lineTo(centerX, centerY);
-                let wedgeColor = displayMode==='strand'?getGenomeStrandColor(label):displayMode==='chromosome'?getCategoricalLegendFillColor('chromosome',label,getGenomeChromosomeDefaultColor(label)):currentCatScale(label);
+                let wedgeColor = currentCatScale(label);
                 // Darken unselected wedges when selection exists
                 if (hasSelection && !isSelectedWedge) {
                     wedgeColor = d3.color(wedgeColor).darker(1.5).toString();
@@ -26110,7 +26111,7 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
         const padding = 60;
         const { width, height } = getHistogramPlotDimensions(canvas.width, canvas.height);
         const centerX = canvas.width / 2;
-        const centerY = canvas.height / 2;
+        const centerY = canvas.height / 2 - 25;
         const leftOffset = centerX - width / 2;
         const topOffset = centerY - height / 2;
         const bins = 30;
@@ -26608,7 +26609,7 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
         const targetH = Math.max(160, availableH * 0.8);
         const plot = {
             x: margins.left + (availableW - targetW) / 2,
-            y: margins.top + (availableH - targetH) / 2,
+            y: margins.top + (availableH - targetH) / 2 - 25,
             w: targetW,
             h: targetH
         };
@@ -28769,14 +28770,14 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
                 .style("padding", "6px")
                 .style("background", "rgba(255,255,255,0.08)")
                 .style("border-radius", "4px")
-                .text(`Pie Chart ${chartToggleOpen.pie ? '▲' : '▼'}`)
+                .html(`Pie Chart <i class="fa-solid fa-chevron-${chartToggleOpen.pie ? 'up' : 'down'}" aria-hidden="true"></i>`)
                 .on("click", () => {
                     chartToggleOpen.pie = !chartToggleOpen.pie;
                     updateLegend(mode, cRange, sRange, catScale, eRange);
                 });
 
             if (chartToggleOpen.pie) {
-                const chartDiv = toggleContainer.append("div").style("margin-top", "8px");
+                const chartDiv = toggleContainer.append("div").style("margin-top", "8px").style("display", "flex").style("justify-content", "center");
                 renderMiniPieChart(chartDiv.node(), counts, mode, catScale);
                 chartDiv.style("cursor", "pointer").on("click", () => {
                     switchView(getMiniChartNavigationTarget(`pie_chart`));
@@ -28794,14 +28795,14 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
                 .style("padding", "6px")
                 .style("background", "rgba(255,255,255,0.08)")
                 .style("border-radius", "4px")
-                .text(`Histogram ${chartToggleOpen.histogram ? '▲' : '▼'}`)
+                .html(`Histogram <i class="fa-solid fa-chevron-${chartToggleOpen.histogram ? 'up' : 'down'}" aria-hidden="true"></i>`)
                 .on("click", () => {
                     chartToggleOpen.histogram = !chartToggleOpen.histogram;
                     updateLegend(mode, cRange, sRange, catScale, eRange);
                 });
 
             if (chartToggleOpen.histogram) {
-                const chartDiv = toggleContainer.append("div").style("margin-top", "8px");
+                const chartDiv = toggleContainer.append("div").style("margin-top", "8px").style("display", "flex").style("justify-content", "center");
                 
                 // Ensure inputs exist or fallback to range
                 const selectedMin = (typeof minIn !== 'undefined' && minIn) ? +minIn.property("value") : range[0];
