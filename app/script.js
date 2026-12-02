@@ -601,6 +601,7 @@ function drawChevronCanvasLabel(context, label, x, y) {
     let mergedHiddenNodesAffectPhysics = true;
     let eigenScope = 'local';
     let hoveredNode = null;
+    let filterLegendBySelected = false;
     let isTooltipHovered = false;
     // Forward wheel events from the tooltip to the main canvas so zoom works while tooltip is hovered
     (function setupTooltipWheelForwarding() {
@@ -2126,6 +2127,7 @@ function drawChevronCanvasLabel(context, label, x, y) {
     }
 
     function aiRenderActionHistoryPanel() {
+        if (aiPanelMode !== 'history' || !document.body.classList.contains('ai-panel-open')) return;
         const script = document.getElementById('ai-action-history-script');
         if (!script) return;
         const scrollContainer = document.getElementById('ai-action-history-box');
@@ -2349,7 +2351,7 @@ function drawChevronCanvasLabel(context, label, x, y) {
         aiRecordPythonScriptEdit(before);
     }
 
-    function aiAppendActionHistory(actor, actionText, pythonLines, category = 'Actions') {
+    function aiAppendActionHistory(actor, actionText, pythonLines, category = 'Actions', options = {}) {
         if (undoApplying) return;
         const cleanedLines = Array.isArray(pythonLines) ? pythonLines.map(line => String(line)).filter(Boolean) : [];
         if (!cleanedLines.length) return;
@@ -2357,12 +2359,23 @@ function drawChevronCanvasLabel(context, label, x, y) {
         if (!aiActionHistoryLines.length) aiActionHistoryLines.push(AI_ACTION_HISTORY_HEADER);
         aiAppendHistoryDateIfNeeded();
         aiActionHistoryLines.push(`# [${category}] ${actor}: ${actionText} (${aiGetHistoryTime()})`, ...cleanedLines);
-        aiPersistActionHistory();
-        aiRenderActionHistoryPanel();
-        undoCommitActionHistory();
-        if (aiPythonActionRecordingEnabled && String(actor) === 'Human') {
-            aiAppendManualActionToPythonScript(actionText, cleanedLines);
+        const report = options.report;
+        if (options.batch) options.batch.dirty = true;
+        else {
+            measureLoadStageSync(report, 'Persist action history', () => aiPersistActionHistory());
+            measureLoadStageSync(report, 'Render action history', () => aiRenderActionHistoryPanel());
         }
+        measureLoadStageSync(report, 'Commit history undo', () => undoCommitActionHistory());
+        if (aiPythonActionRecordingEnabled && String(actor) === 'Human') {
+            measureLoadStageSync(report, 'Record Python action', () => aiAppendManualActionToPythonScript(actionText, cleanedLines));
+        }
+    }
+
+    function flushUploadHistory(batch, report) {
+        if (!batch?.dirty) return;
+        batch.dirty = false;
+        measureLoadStageSync(report, 'Persist action history', () => aiPersistActionHistory());
+        measureLoadStageSync(report, 'Render action history', () => aiRenderActionHistoryPanel());
     }
 
     function aiRecordSetPhysicsHistory(actor, target, enabled) {
@@ -2719,6 +2732,7 @@ function drawChevronCanvasLabel(context, label, x, y) {
             : !document.body.classList.contains('ai-panel-open');
         if (!nextOpen && cancelProcessing) cancelAiProcessing(false);
         document.body.classList.toggle('ai-panel-open', nextOpen);
+        if (nextOpen && aiPanelMode === 'history') aiRenderActionHistoryPanel();
         if (splitViewOpen) {
             applySplitDividerPosition();
             resize();
@@ -10162,7 +10176,9 @@ self.onmessage = async (event) => {
     }
 
     function isCategoryLegendItemHidden(mode, label) {
-        return !!getCategoryLegendItemState(mode, label).hidden;
+        const hidden = getCategoryLegendItemState(mode, label).hidden;
+        if (hidden !== undefined) return !!hidden;
+        return mode === `var::${annotationMentionFile}::Same protein name start` && label === 'N/A';
     }
 
     function setCategoryLegendItemColor(mode, label, color) {
@@ -10235,6 +10251,7 @@ self.onmessage = async (event) => {
             .style('gap', '8px')
             .style('min-width', '0')
             .style('flex', '1 1 auto')
+            .style('user-select', 'none')
             .style('cursor', 'pointer');
 
         const hidden = isCategoryLegendItemHidden(mode, label);
@@ -10257,8 +10274,9 @@ self.onmessage = async (event) => {
             .style('opacity', hidden ? '0.7' : '1')
             .text(`${label} (${count})`);
 
-        leftSide.on('click', () => {
-            if (typeof onActivate === 'function') onActivate();
+        leftSide.on('mousedown', event => { if (event.shiftKey) event.preventDefault(); });
+        leftSide.on('click', event => {
+            if (typeof onActivate === 'function') onActivate(event);
         });
 
         const controls = item.append('div')
@@ -11237,6 +11255,243 @@ self.onmessage = async (event) => {
         }
     }
 
+    // This var declaration initializes the gpuState object on the window, which is used to track the state of WebGPU support, initialization, and resources for GPU-accelerated physics simulations. It includes properties for tracking support status, device and adapter information, buffers for nodes and links, and flags for when uploads or resizes are needed.
+    var gpuState = window.gpuState || {
+        supported: false,
+        initializing: false,
+        ready: false,
+        resizingBuffers: false,
+        lastBufferResizeTime: 0,
+        device: null,
+        adapter: null,
+        context: null,
+        format: null,
+        computePipeline: null,
+        computeBindGroupLayout: null,
+        nodeBuffer: null,
+        nodeBufferAlt: null,
+        linkBuffer: null,
+        uniformBuffer: null,
+        readbackBuffer: null,
+        nodeCapacity: 0,
+        linkCapacity: 0,
+        needsUpload: true,
+        needsResize: true,
+        lastSignature: ''
+    };
+    window.gpuState = gpuState;
+    let preferGpuPhysics = true;
+    let preferGpuRendering = true;
+    let networkGpuRenderer = null;
+    let networkGpuError = '';
+    let networkGpuInitializing = false;
+
+    const gpuRenderColorCache = new Map();
+    const gpuRenderBorderCache = new Map();
+    const gpuRenderArrays = [new Float32Array(0), new Float32Array(0)];
+    const gpuCachedLinks = { entries: [], endpoints: new Uint32Array(0), positions: new Float32Array(0), nodeRefs: [], nodeIndex: new Map(), styles: new Float32Array(0), signature: '', renderer: null, count: 0 };
+    let gpuRenderSharedPositions = null;
+    let activeRenderDiagnostics = null;
+    function recordRenderStage(name, duration) {
+        if (activeRenderDiagnostics) activeRenderDiagnostics[name] = (activeRenderDiagnostics[name] || 0) + duration;
+    }
+    function drawWithRenderDiagnostics(diagnostic) {
+        const stages = {};
+        activeRenderDiagnostics = stages;
+        try { draw(); } finally { activeRenderDiagnostics = null; }
+        if (diagnostic.generation === physicsDiagnostics.generation && diagnostic.combination === physicsDiagnosticCombination()) {
+            for (const [name, duration] of Object.entries(stages)) recordPhysicsTiming(name, duration, diagnostic.combination, diagnostic.tick);
+        }
+    }
+    function gpuRenderColor(value) {
+        let rgba = gpuRenderColorCache.get(value);
+        if (rgba) return rgba;
+        const color = d3.color(value);
+        const rgb = color?.rgb();
+        rgba = rgb ? [rgb.r / 255, rgb.g / 255, rgb.b / 255, rgb.opacity] : [0, 0, 0, 0];
+        if (gpuRenderColorCache.size >= 4096) gpuRenderColorCache.clear();
+        gpuRenderColorCache.set(value, rgba);
+        return rgba;
+    }
+    function gpuRenderDefaultBorder(value) {
+        let border = gpuRenderBorderCache.get(value);
+        if (border === undefined) {
+            border = d3.color(value).brighter(1).toString();
+            if (gpuRenderBorderCache.size >= 4096) gpuRenderBorderCache.clear();
+            gpuRenderBorderCache.set(value, border);
+        }
+        return border;
+    }
+    function gpuRenderArray(kind, count) {
+        const needed = count * 16;
+        if (gpuRenderArrays[kind].length < needed) {
+            gpuRenderArrays[kind] = new Float32Array(Math.max(16, 2 ** Math.ceil(Math.log2(needed))));
+        }
+        return gpuRenderArrays[kind];
+    }
+    function gpuWriteColor(data, offset, value, alpha) {
+        const color = gpuRenderColor(value);
+        data[offset] = color[0]; data[offset + 1] = color[1]; data[offset + 2] = color[2];
+        data[offset + 3] = Math.max(0, Math.min(1, alpha * color[3]));
+    }
+    function prepareGpuLinkCache(count, signature, renderer) {
+        let changed = gpuCachedLinks.signature !== signature || gpuCachedLinks.renderer !== renderer || gpuCachedLinks.count !== count;
+        if (gpuCachedLinks.endpoints.length < count * 2) {
+            const capacity = 2 ** Math.ceil(Math.log2(Math.max(1, count)));
+            gpuCachedLinks.endpoints = new Uint32Array(capacity * 2);
+            gpuCachedLinks.styles = new Float32Array(capacity * 8);
+            gpuCachedLinks.entries = [];
+            changed = true;
+        }
+        gpuCachedLinks.signature = signature;
+        gpuCachedLinks.renderer = renderer;
+        gpuCachedLinks.count = count;
+        return changed;
+    }
+    function prepareGpuLinkNodes(targetNodes, includePositions) {
+        let changed = gpuCachedLinks.nodeRefs.length !== targetNodes.length;
+        if (!changed) {
+            for (let i = 0; i < targetNodes.length; i++) {
+                if (gpuCachedLinks.nodeRefs[i] !== targetNodes[i]) { changed = true; break; }
+            }
+        }
+        if (changed) {
+            gpuCachedLinks.nodeRefs = targetNodes.slice();
+            gpuCachedLinks.nodeIndex = new Map(targetNodes.map((node, index) => [node, index]));
+        }
+        if (includePositions) {
+            if (gpuCachedLinks.positions.length < targetNodes.length * 2) gpuCachedLinks.positions = new Float32Array(2 ** Math.ceil(Math.log2(Math.max(2, targetNodes.length * 2))));
+            for (let i = 0; i < targetNodes.length; i++) {
+                gpuCachedLinks.positions[i * 2] = targetNodes[i].x;
+                gpuCachedLinks.positions[i * 2 + 1] = targetNodes[i].y;
+            }
+        }
+        return changed;
+    }
+    function cachedGpuLinkStyle(link, index, options, force) {
+        let entry = gpuCachedLinks.entries[index];
+        if (!force && entry && entry.link === link && Object.is(entry.value, link.value) && entry.edgeType === link.edgeType &&
+            entry.color === link._ssColor && Object.is(entry.opacity, link._ssOpacity) && Object.is(entry.width, link._ssWidth)) return { style: entry.style, changed: false };
+        const style = computeLinkRenderStyle(link, options);
+        entry = { link, value: link.value, edgeType: link.edgeType, color: link._ssColor, opacity: link._ssOpacity, width: link._ssWidth, style };
+        gpuCachedLinks.entries[index] = entry;
+        const offset = index * 8;
+        gpuCachedLinks.styles[offset] = style.width;
+        gpuWriteColor(gpuCachedLinks.styles, offset + 4, style.color, style.alpha);
+        return { style, changed: true };
+    }
+    function updateRenderingDeviceControls() {
+        const available = !!networkGpuRenderer && gpuState.ready;
+        const active = preferGpuRendering && available;
+        const cpu = document.getElementById('render-cpu-btn');
+        const gpu = document.getElementById('render-gpu-btn');
+        const label = document.getElementById('render-runtime-label');
+        const status = document.getElementById('render-gpu-status');
+        if (cpu) cpu.setAttribute('aria-pressed', String(!active));
+        if (gpu) { gpu.disabled = !available; gpu.setAttribute('aria-pressed', String(active)); }
+        if (label) label.textContent = `Network rendering on local ${active ? 'GPU' : 'CPU'}`;
+        if (status) status.textContent = networkGpuInitializing || gpuState.initializing ? 'Checking GPU availability…' : networkGpuError ? `GPU rendering unavailable: ${networkGpuError}` : !available ? 'GPU rendering unavailable; using CPU.' : '';
+    }
+    async function initializeNetworkGpuRenderer() {
+        if (!gpuState.ready || networkGpuInitializing || networkGpuRenderer) return;
+        networkGpuInitializing = true; networkGpuError = ''; updateRenderingDeviceControls();
+        const device = gpuState.device;
+        try {
+            const renderer = await window.createNetworkGpuRenderer(device, gpuState.format);
+            if (!gpuState.ready || gpuState.device !== device) renderer.destroy();
+            else networkGpuRenderer = renderer;
+        } catch (error) { networkGpuError = String(error.message || error); }
+        finally { networkGpuInitializing = false; updateRenderingDeviceControls(); }
+        if (networkGpuRenderer && preferGpuRendering) {
+            markPhysicsDiagnosticTransition('GPU rendering available');
+            draw();
+        }
+    }
+    function drawGpuPrimitives(items, count, kind) {
+        try { networkGpuRenderer.draw(ctx, items, count, kind, transform, activeRenderDiagnostics ? recordRenderStage : null); return true; }
+        catch (error) {
+            console.error('GPU rendering failed:', error);
+            networkGpuError = String(error.message || error);
+            networkGpuRenderer?.destroy(); networkGpuRenderer = null; preferGpuRendering = false;
+            markPhysicsDiagnosticTransition('GPU rendering failed');
+            updateRenderingDeviceControls(); return false;
+        }
+    }
+    function drawGpuCachedLinks(count, nodeCount, endpointsChanged, stylesChanged, sharedPositions) {
+        try { networkGpuRenderer.drawCachedLinks(ctx, gpuCachedLinks.endpoints, gpuCachedLinks.positions, nodeCount, gpuCachedLinks.styles, count, endpointsChanged, stylesChanged, sharedPositions, transform, activeRenderDiagnostics ? recordRenderStage : null); return true; }
+        catch (error) {
+            console.error('GPU rendering failed:', error);
+            networkGpuError = String(error.message || error);
+            networkGpuRenderer?.destroy(); networkGpuRenderer = null; preferGpuRendering = false;
+            markPhysicsDiagnosticTransition('GPU rendering failed');
+            updateRenderingDeviceControls(); return false;
+        }
+    }
+
+    let physicsDeviceVersion = 0;
+    function isSoftwareGpuAdapter(adapter) {
+        const info = adapter?.info;
+        if (!info) return false;
+        return info.isFallbackAdapter === true || /swiftshader|llvmpipe|softpipe|software rasterizer/i.test([info.vendor, info.architecture, info.device, info.description].filter(Boolean).join(' '));
+    }
+    const physicsDiagnostics = { startedAt: new Date().toISOString(), combinations: {}, transitions: [], generation: 0 };
+    function physicsDiagnosticCombination() {
+        const physics = useGpuPhysics() ? 'GPU' : 'CPU';
+        const rendering = preferGpuRendering && !!networkGpuRenderer && gpuState.ready ? 'GPU' : 'CPU';
+        const key = `physics-${physics}_rendering-${rendering}`;
+        return physicsDiagnostics.combinations[key] || (physicsDiagnostics.combinations[key] = {
+            physics, rendering, timings: {}, counts: {}, ticks: [], tickCount: 0, lastTick: null, lastGeneration: -1, lastGpuError: null
+        });
+    }
+    function markPhysicsDiagnosticTransition(reason) {
+        physicsDiagnostics.generation++;
+        if (physicsDiagnostics.transitions.length < 10000) physicsDiagnostics.transitions.push({
+            time: new Date().toISOString(), reason,
+            selectedPhysics: preferGpuPhysics ? 'GPU' : 'CPU',
+            selectedRendering: preferGpuRendering ? 'GPU' : 'CPU',
+            view: currentViewId, visible: !document.hidden
+        });
+    }
+    function recordPhysicsTiming(name, duration, combination = physicsDiagnosticCombination(), tick = null) {
+        if (!Number.isFinite(duration)) return;
+        const entry = combination.timings[name] || (combination.timings[name] = { count: 0, totalMs: 0, maxMs: 0, samplesMs: [] });
+        entry.count++;
+        entry.totalMs += duration;
+        entry.maxMs = Math.max(entry.maxMs, duration);
+        if (entry.samplesMs.length < 10000) entry.samplesMs.push(Math.round(duration * 1000) / 1000);
+        if (tick) tick.timingsMs[name] = Math.round(duration * 1000) / 1000;
+    }
+    function countPhysicsEvent(name, combination = physicsDiagnosticCombination()) {
+        combination.counts[name] = (combination.counts[name] || 0) + 1;
+    }
+    function recordPhysicsTick(device) {
+        const now = performance.now();
+        const combination = physicsDiagnosticCombination();
+        const tick = { elapsedMs: Math.round(now), view: currentViewId, visible: !document.hidden,
+            physicsEnabled: canPhysicsRun(), network: { nodes: nodes.length, links: links.length },
+            settings: Object.fromEntries(['alphaSlider', 'repulsionSlider', 'attractionSlider', 'driftSlider', 'thresholdInput'].map(id => [id, document.getElementById(id)?.value ?? null])),
+            canvas: { width: canvas.width, height: canvas.height }, splitView: splitViewOpen,
+            zoom: transform.k, simulationAlpha: simulation?.alpha() ?? null,
+            selectedNodeCount: selectedNodes.size, selectedLinkCount: selectedLinks.size,
+            renderingSettings: Object.fromEntries(['linkMode', 'linkVisibilityMode', 'linkWidthSlider', 'glowSlider'].map(id => [id, document.getElementById(id)?.value ?? null])),
+            timingsMs: {} };
+        combination.tickCount++;
+        if (combination.ticks.length < 10000) combination.ticks.push(tick);
+        if (combination.lastTick !== null && combination.lastGeneration === physicsDiagnostics.generation && !document.hidden) {
+            recordPhysicsTiming(`${device}.tickInterval`, now - combination.lastTick, combination, tick);
+        }
+        combination.lastTick = now;
+        combination.lastGeneration = physicsDiagnostics.generation;
+        return { combination, tick, generation: physicsDiagnostics.generation };
+    }
+    document.addEventListener('visibilitychange', () => markPhysicsDiagnosticTransition('visibility changed'));
+
+    function useGpuPhysics() {
+        return preferGpuPhysics && currentViewId === 'base' && !!gpuState.ready && !!gpuState.device && !!gpuState.context;
+    }
+
+    let gpuAnimationRunning = false;
+
     // Synchronize drawing buffers with the visible pane dimensions.
     function resizeViewCanvases() {
         const primaryRect = canvas.getBoundingClientRect();
@@ -11307,32 +11562,6 @@ self.onmessage = async (event) => {
         return Math.max(0, Math.min(1, value));
     }
 
-    // This var declaration initializes the gpuState object on the window, which is used to track the state of WebGPU support, initialization, and resources for GPU-accelerated physics simulations. It includes properties for tracking support status, device and adapter information, buffers for nodes and links, and flags for when uploads or resizes are needed.
-    var gpuState = window.gpuState || {
-        supported: false,
-        initializing: false,
-        ready: false,
-        resizingBuffers: false,
-        lastBufferResizeTime: 0,
-        device: null,
-        adapter: null,
-        context: null,
-        format: null,
-        computePipeline: null,
-        computeBindGroupLayout: null,
-        nodeBuffer: null,
-        nodeBufferAlt: null,
-        linkBuffer: null,
-        uniformBuffer: null,
-        readbackBuffer: null,
-        nodeCapacity: 0,
-        linkCapacity: 0,
-        needsUpload: true,
-        needsResize: true,
-        lastSignature: ''
-    };
-    window.gpuState = gpuState;
-
     // This function generates a signature string that represents the current state of the nodes and links being used for GPU-accelerated physics simulations. 
     function makeNodeGpuSignature(targetNodes, targetLinks, threshold) {
         const attraction = +document.getElementById('attractionSlider')?.value || 70;
@@ -11340,10 +11569,10 @@ self.onmessage = async (event) => {
     }
 
     // This function restarts the physics simulation for the active view (either the base view or a subgraph view) by setting the alpha value and restarting the simulation. 
-    function restartActivePhysics(alpha = null) {
+    function restartActivePhysics(alpha = null, { invalidateGpuScene = true } = {}) {
         if (!canPhysicsRun()) return;
-        if (gpuState.ready && currentViewId === 'base') {
-            gpuState.needsUpload = true;
+        if (useGpuPhysics()) {
+            if (invalidateGpuScene) gpuState.needsUpload = true;
             ensureGpuAnimationLoop(alpha);
             return;
         }
@@ -11521,7 +11750,8 @@ self.onmessage = async (event) => {
                         colorValue = clamp01((paletteIndex >= 0 ? paletteIndex : 0) / 9);
                     } else {
                         const categoryValue = normalizedRawValue;
-                        n.col = getCategoricalNodeColor(mode, categoryValue, catScale(categoryValue));
+                        const scale = cfg.fileName === annotationMentionFile && cfg.variable === 'Same protein name start' ? valueScale : catScale;
+                        n.col = getCategoricalNodeColor(mode, categoryValue, scale(categoryValue));
                         colorValue = hashStringToUnit(n.col);
                     }
                 }
@@ -11550,6 +11780,11 @@ self.onmessage = async (event) => {
         try {
             gpuState.adapter = await navigator.gpu.requestAdapter();
             if (!gpuState.adapter) {
+                return;
+            }
+            if (isSoftwareGpuAdapter(gpuState.adapter)) {
+                gpuState.ready = false;
+                gpuState.supported = false;
                 return;
             }
             gpuState.device = await gpuState.adapter.requestDevice();
@@ -11683,11 +11918,23 @@ fn computeMain(@builtin(global_invocation_id) gid: vec3<u32>) {
             gpuState.readbackBuffer = gpuState.device.createBuffer({ size: 64, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
             gpuState.ready = true;
             gpuState.supported = true;
+            void initializeNetworkGpuRenderer();
             gpuState.needsUpload = true;
             gpuState.needsResize = true;
             updatePhysicsRuntimeLabel();
-            if (currentViewId === 'base') {
+            gpuState.device.lost.then(() => {
+                gpuState.ready = false;
+                gpuState.supported = false;
+                networkGpuRenderer?.destroy(); networkGpuRenderer = null;
+                markPhysicsDiagnosticTransition('GPU device lost');
+                updateRenderingDeviceControls();
+                physicsDeviceVersion++;
+                updatePhysicsRuntimeLabel();
+                if (currentViewId === 'base') restartActivePhysics();
+            });
+            if (useGpuPhysics()) {
                 simulation.stop();
+                restartActivePhysics();
             }
         } catch (error) {
             gpuState.ready = false;
@@ -11695,6 +11942,7 @@ fn computeMain(@builtin(global_invocation_id) gid: vec3<u32>) {
             updatePhysicsRuntimeLabel();
         } finally {
             gpuState.initializing = false;
+            updatePhysicsRuntimeLabel();
         }
     }
 
@@ -11800,10 +12048,12 @@ fn computeMain(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     // This function performs a single step of the GPU-accelerated physics simulation, dispatching the compute shader and then reading back the updated node positions and velocities to update the in-memory node data. It includes various checks to ensure that the GPU state is valid and that buffers are not being resized during the operation, and it handles the mapping and unmapping of the readback buffer to access the results from the GPU.
-    async function stepGpuPhysicsAndReadback(targetNodes, targetLinks) {
-        if (!gpuState.ready || !canPhysicsRun() || currentViewId !== 'base') return;
+    async function stepGpuPhysicsAndReadback(targetNodes, targetLinks, diagnostic) {
+        if (!useGpuPhysics() || !canPhysicsRun()) return;
+        const deviceVersion = physicsDeviceVersion;
+        const stepStart = performance.now();
         // Skip physics if render is resizing buffers, or if buffers were recently resized (grace period)
-        if (gpuState.resizingBuffers || (Date.now() - gpuState.lastBufferResizeTime) < 100) return;
+        if (gpuState.resizingBuffers || (Date.now() - gpuState.lastBufferResizeTime) < 100) { countPhysicsEvent('gpu.resizeSkips', diagnostic.combination); return; }
         try {
             const threshold = +document.getElementById('thresholdInput').value;
             const repulsion = +document.getElementById('repulsionSlider').value;
@@ -11814,6 +12064,7 @@ fn computeMain(@builtin(global_invocation_id) gid: vec3<u32>) {
             
             // Defensive: Validate readback buffer can hold the data
             if (!gpuState.readbackBuffer || gpuState.readbackBuffer.size < readbackBytes) {
+                countPhysicsEvent('gpu.bufferResizeSkips', diagnostic.combination);
                 ensureGpuBuffers(targetNodes, targetLinks);
                 gpuState.lastBufferResizeTime = Date.now();
                 return; // Skip this frame and let buffers settle
@@ -11865,15 +12116,18 @@ fn computeMain(@builtin(global_invocation_id) gid: vec3<u32>) {
 
             commandEncoder.copyBufferToBuffer(writeNodeBuffer, 0, readbackBuffer, 0, readbackBytes);
             gpuState.device.queue.submit([commandEncoder.finish()]);
+            recordPhysicsTiming('gpu.encodeAndSubmit', performance.now() - stepStart, diagnostic.combination, diagnostic.tick);
             
-            if (gpuState.readbackBuffer !== readbackBuffer || gpuState.resizingBuffers) {
+            if (gpuState.readbackBuffer !== readbackBuffer || gpuState.resizingBuffers || deviceVersion !== physicsDeviceVersion || !useGpuPhysics()) {
                 console.log(`[GPU-PHYSICS-ABORT-PRE-MAP] Buffer invalid or resize detected before mapAsync`);
                 return;
             }
             
+            const mapStart = performance.now();
             await readbackBuffer.mapAsync(GPUMapMode.READ, 0, readbackBytes);
+            recordPhysicsTiming('gpu.mapWait', performance.now() - mapStart, diagnostic.combination, diagnostic.tick);
             
-            if (gpuState.readbackBuffer !== readbackBuffer || gpuState.resizingBuffers) {
+            if (gpuState.readbackBuffer !== readbackBuffer || gpuState.resizingBuffers || deviceVersion !== physicsDeviceVersion || !useGpuPhysics()) {
                 try { readbackBuffer.unmap(); } catch (e) { }
                 return;
             }
@@ -11960,30 +12214,43 @@ fn computeMain(@builtin(global_invocation_id) gid: vec3<u32>) {
             }
             gpuState.nodeBuffer = writeNodeBuffer;
             gpuState.nodeBufferAlt = readNodeBuffer;
+            recordPhysicsTiming('gpu.stepTotal', performance.now() - stepStart, diagnostic.combination, diagnostic.tick);
+            countPhysicsEvent('gpu.completedSteps', diagnostic.combination);
+            return invalidCount === 0;
         } catch (error) {
+            countPhysicsEvent('gpu.stepErrors', diagnostic.combination);
+            diagnostic.combination.lastGpuError = String(error);
         }
     }
 
-    let gpuAnimationRunning = false;
-
     // This function manages the animation loop for GPU-accelerated physics simulations. 
     async function ensureGpuAnimationLoop(alpha = null) {
-        if (!gpuState.ready || currentViewId !== 'base' || !canPhysicsRun()) return;
+        if (!useGpuPhysics() || !canPhysicsRun()) return;
         if (gpuAnimationRunning) return;
         gpuAnimationRunning = true;
         const tick = async () => {
-            if (!gpuState.ready || currentViewId !== 'base' || !canPhysicsRun()) {
+            if (!useGpuPhysics() || !canPhysicsRun()) {
                 gpuAnimationRunning = false;
                 return;
             }
             const targetNodes = nodes;
             const targetLinks = links;
+            const diagnostic = recordPhysicsTick('gpu');
             const signature = makeNodeGpuSignature(targetNodes, targetLinks, +document.getElementById('thresholdInput').value);
             if (gpuState.needsUpload || gpuState.lastSignature !== signature) {
+                if (gpuState.needsUpload) countPhysicsEvent('gpu.sceneUpload.dirty', diagnostic.combination);
+                if (gpuState.lastSignature !== signature) countPhysicsEvent('gpu.sceneUpload.signatureChanged', diagnostic.combination);
+                const uploadStart = performance.now();
                 await uploadGpuScene(targetNodes, targetLinks);
+                recordPhysicsTiming('gpu.sceneUpload', performance.now() - uploadStart, diagnostic.combination, diagnostic.tick);
             }
-            await stepGpuPhysicsAndReadback(targetNodes, targetLinks);
-            draw();
+            const positionsReady = await stepGpuPhysicsAndReadback(targetNodes, targetLinks, diagnostic);
+            const drawStart = performance.now();
+            gpuRenderSharedPositions = positionsReady && targetNodes === nodes && useGpuPhysics() && !gpuState.needsUpload ? gpuState.nodeBuffer : null;
+            try { drawWithRenderDiagnostics(diagnostic); } finally { gpuRenderSharedPositions = null; }
+            if (diagnostic.generation === physicsDiagnostics.generation && diagnostic.combination === physicsDiagnosticCombination()) {
+                recordPhysicsTiming('gpu.draw', performance.now() - drawStart, diagnostic.combination, diagnostic.tick);
+            } else countPhysicsEvent('gpu.interruptedDrawMeasurements', diagnostic.combination);
             requestAnimationFrame(tick);
         };
         if (alpha !== null && simulation) simulation.alpha(alpha);
@@ -12113,9 +12380,13 @@ fn computeMain(@builtin(global_invocation_id) gid: vec3<u32>) {
         .force("complex-clustering", createComplexClusteringForce())
         .force("soft-boundary", createSoftCanvasBoundaryForce())
         .on("tick", () => {
+            const diagnostic = currentViewId === 'base' && !useGpuPhysics() && canPhysicsRun() ? recordPhysicsTick('cpu') : null;
+            const callbackStart = performance.now();
             if (isSettling && simulation.alpha() < 0.05) isSettling = false;
             enforceCircularDriftLimit(nodes);
-            draw();
+            if (diagnostic) drawWithRenderDiagnostics(diagnostic);
+            else draw();
+            if (diagnostic && diagnostic.generation === physicsDiagnostics.generation && diagnostic.combination === physicsDiagnosticCombination()) recordPhysicsTiming('cpu.tickCallbackAndDraw', performance.now() - callbackStart, diagnostic.combination, diagnostic.tick);
         });
 
     const zoomBehavior = d3.zoom()
@@ -15558,24 +15829,73 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
         submenu.__recentSessionsLoading = false;
     }
 
+    // The latest import report contains timings and file metadata, never file contents.
+    let loadDiagnostics = null;
+    function beginLoadDiagnostics(source) {
+        const started = performance.now();
+        loadDiagnostics = { version: 1, source, startedAt: new Date().toISOString(), started, stages: [], files: [], status: 'loading' };
+        const button = document.getElementById('downloadLoadDiagnosticsBtn');
+        if (button) button.disabled = false;
+        return loadDiagnostics;
+    }
+    async function measureLoadStage(report, name, work, details = {}) {
+        const start = performance.now();
+        try { return await work(); }
+        finally { if (report) report.stages.push({ name, ...details, startMs: start - report.started, durationMs: performance.now() - start }); }
+    }
+    function finishLoadDiagnostics(report, status = 'complete') {
+        if (!report || report.status !== 'loading') return;
+        report.status = status;
+        report.durationMs = performance.now() - report.started;
+    }
+    function setLoadProgress(label, percent) {
+        const wrapper = document.getElementById('openFilesProgress');
+        if (!wrapper) return;
+        wrapper.style.display = 'block';
+        const text = wrapper.querySelector('.upload-progress-text');
+        if (text) text.textContent = label;
+        const bar = document.getElementById('openFilesProgressBar');
+        if (bar) bar.style.width = `${percent}%`;
+    }
+    const yieldForLoadProgress = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    document.getElementById('downloadLoadDiagnosticsBtn')?.addEventListener('click', () => {
+        if (!loadDiagnostics) return;
+        const { started, ...report } = loadDiagnostics;
+        report.durationMs ??= performance.now() - started;
+        report.notes = ['Durations are wall time and can overlap; do not add them together.', 'File names and sizes are included; file contents are not.'];
+        const url = URL.createObjectURL(new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' }));
+        const link = document.createElement('a'); link.href = url; link.download = 'stringscape-load-diagnostics.json'; link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+    });
+
     async function openRecentSession(session) {
         if (!await ensureFolderPermission(session.handle, 'readwrite')) return;
+        const report = beginLoadDiagnostics('folder');
         const files = [];
-        for await (const [name, handle] of session.handle.entries()) {
-            if (handle.kind !== 'file') continue;
-            files.push(await handle.getFile());
-        }
-        if (!files.length) return;
+        setLoadProgress('Finding files…', 0);
         try {
+            await measureLoadStage(report, 'Enumerate folder and obtain files', async () => {
+                for await (const [name, handle] of session.handle.entries()) {
+                    if (handle.kind === 'file') files.push(await handle.getFile());
+                }
+            });
+            if (!files.length) { finishLoadDiagnostics(report, 'empty'); setLoadProgress('No files found', 0); return; }
             clearSessionAppData();
-            await processOpenFiles(files);
-            await applyUploadedSessionFiles();
+            await processOpenFiles(files, { report, deferFinish: true });
+            setLoadProgress('Restoring session…', 96);
+            await yieldForLoadProgress();
+            await measureLoadStage(report, 'Restore session', () => applyUploadedSessionFiles());
             openedSessionDirectory = session.handle;
             document.querySelectorAll('.protein-complex-homology-host iframe').forEach(frame=>{frame.savedProteinModelGeneration=frame.contentWindow?.getComplexAiState?.().generation;});
             activeSessionFolderName = session.name;
             window.activeSessionFolderName = session.name;
-            await refreshSessionProteinModels();
+            await measureLoadStage(report, 'List saved protein models', () => refreshSessionProteinModels());
+            finishLoadDiagnostics(report);
+            setLoadProgress('Loading complete', 100);
+            setTimeout(() => { if (loadDiagnostics === report) document.getElementById('openFilesProgress').style.display = 'none'; }, 500);
         } catch (error) {
+            finishLoadDiagnostics(report, 'failed');
+            setLoadProgress('Loading failed', 0);
             console.error('Recent session loading failed', error);
             alert(`Could not open recent session ${session.name}.`);
         }
@@ -17888,7 +18208,7 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
         updateColorModeOptions();
     }
 
-    function parseAccessoryFile(fileName, text) {
+    function parseAccessoryFile(fileName, text, options = {}) {
         console.log("function parseAccessoryFile(fileName, text)")
         if (/protein\.homology\./i.test(fileName)) {
             paralogueColourState = null;
@@ -17912,10 +18232,14 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
         });
         accessoryDataFiles[fileName] = { headers, rows, text };
 
+        if (options.deferRebuild) return;
         rebuildAccessoryVariableValueIndexes();
-
         buildVariableConfigs();
+        applyAccessoryAutoSplit(fileName);
+        updateColorModeOptions();
+    }
 
+    function applyAccessoryAutoSplit(fileName) {
         const autoSplitMatch = fileName.match(/^\d+\.protein\.enrichment\.terms\.v[\d\.]+\.txt$/i);
         if (autoSplitMatch) {
             const descCfg = variableConfigs.find(c => c.fileName === fileName && c.variable.toLowerCase() === 'description');
@@ -17932,7 +18256,6 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
             }
         }
 
-        updateColorModeOptions();
     }
 
     function parseDelimitedLine(line, delimiter) {
@@ -18010,6 +18333,31 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
             return row;
         });
         return { headers, rows, delimiter: delim };
+    }
+
+    // Reuse the accessory rows only when both parsers use the same delimiter
+    // and unquoted records, so trimming the ingestion input cannot alter quoting.
+    function prepareProteinIngestion(text, fileName, accessoryData = null) {
+        const trimmed = (text || '').trim();
+        const delimiter = trimmed ? detectDefaultSeparator(trimmed, fileName) : 'none';
+        let end = 0, quoted = false;
+        if (delimiter !== 'none') {
+            for (; end < trimmed.length; end++) {
+                if (delimiter !== '__WS__' && trimmed[end] === '"') {
+                    if (quoted && trimmed[end + 1] === '"') { end++; continue; }
+                    quoted = !quoted;
+                } else if (!quoted && (trimmed[end] === '\n' || trimmed[end] === '\r')) break;
+            }
+        }
+        const first = trimmed.slice(0, end);
+        const headers = !first ? [] : delimiter === '__WS__' ? first.trim().split(/\s+/) : (parseDelimitedRecords(first, delimiter)[0] || []).map(h => h.trim());
+        const accessoryDelimiter = /protein\.(?:homology|orthology)\./i.test(fileName)
+            ? '__WS__' : text.includes('\t') ? '\t' : ',';
+        const canReuse = accessoryData && delimiter !== 'none' && delimiter === accessoryDelimiter &&
+            (delimiter === '__WS__' || !text.includes('"')) &&
+            headers.length === accessoryData.headers.length && headers.every((header, i) => header === accessoryData.headers[i]);
+        let parsed;
+        return {headers, delimiter, rows() { return canReuse ? accessoryData.rows : (parsed ||= parseDelimitedRows(text, delimiter, fileName)).rows; }};
     }
 
     function parseFastaRecords(text) {
@@ -18152,13 +18500,16 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
         };
     }
 
-    function ingestProteinMetadataFromAccessory(fileName, text) {
-        const { headers, rows } = parseDelimitedRows(text, null, fileName);
-        if (!headers.length || !rows.length) return;
+    function ingestProteinMetadataFromAccessory(fileName, text, options = {}) {
+        const prepared = options.prepared || prepareProteinIngestion(text, fileName);
+        const { headers } = prepared;
+        if (!headers.length) return;
 
         const indexByHeader = new Map(headers.map(h => [h.toLowerCase().trim(), h]));
         const idHeader = indexByHeader.get('#string_protein_id') || indexByHeader.get('string_protein_id') || indexByHeader.get('protein_id') || indexByHeader.get('protein');
         if (!idHeader) return;
+        const rows = prepared.rows();
+        if (!rows.length) return;
 
         const sizeHeader = indexByHeader.get('protein_size') || indexByHeader.get('size');
         const annotationHeader = indexByHeader.get('annotation');
@@ -18202,9 +18553,11 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
 
         // Metadata may have supplied preferred names after a custom variable
         // file was parsed, so resolve all custom-file IDs again now.
-        rebuildAccessoryVariableValueIndexes();
-        buildVariableConfigs();
-        updateColorModeOptions();
+        if (!options.deferRebuild) {
+            rebuildAccessoryVariableValueIndexes();
+            buildVariableConfigs();
+            updateColorModeOptions();
+        }
     }
 
     function isSequenceVariable(variable) {
@@ -18333,9 +18686,10 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
         if (!targetArray.includes(text)) targetArray.push(text);
     }
 
-    function ingestProteinAliasLinksFromAccessory(fileName, text) {
-        const { headers, rows, delimiter } = parseDelimitedRows(text, null, fileName);
-        if (!headers.length || !rows.length) {
+    function ingestProteinAliasLinksFromAccessory(fileName, text, options = {}) {
+        const prepared = options.prepared || prepareProteinIngestion(text, fileName);
+        const { headers, delimiter } = prepared;
+        if (!headers.length) {
             console.warn('[PDB DEBUG] Alias ingest skipped: file parsed with no tabular rows', { fileName, delimiter, textLength: String(text || '').length });
             return;
         }
@@ -18376,6 +18730,8 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
             return;
         }
 
+        const rows = prepared.rows();
+        if (!rows.length) return;
         const pdbDebug = {
             totalRows: rows.length,
             validRows: 0,
@@ -19155,6 +19511,18 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
         proteinMentionSignature = signature;
         proteinMentionIndex = ProteinMentions.create(records);
         const values = {};
+        const nameStartLabel = 'Same protein name start';
+        values[nameStartLabel] = new Map(nodes.map(node => {
+            const name = String(getPreferredProteinName(node.id) || '').trim();
+            return [node.id, name.length >= 3 && !/\d{3}$/.test(name) ? name.slice(0, 3).toLowerCase() : ''];
+        }));
+        if (!variableConfigs.some(cfg => cfg.fileName === annotationMentionFile && cfg.variable === nameStartLabel)) {
+            const associationIndex = variableConfigs.findIndex(cfg => cfg.fileName === annotationMentionFile && cfg.variable === 'Associations from annotations');
+            const config = {fileName: annotationMentionFile, variable: nameStartLabel, label: nameStartLabel,
+                type: 'Categorical - Nominal', hidden: false, split: false, splitChildren: {}};
+            if (associationIndex < 0) variableConfigs.push(config);
+            else variableConfigs.splice(associationIndex, 0, config);
+        }
         for (const [label, field, numeric] of [
             ['Associations from annotations', 'complexes', false],
             ['Complexes (from annotations)', 'complexes', false],
@@ -20738,6 +21106,7 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
 
     function refreshInfoBoxFromSelection(query = '', searchSummary = null) {
         syncHomologyModellerSelection();
+        if (filterLegendBySelected && selectionTargetMode === 'nodes') refreshLegendForCurrentViewOnly();
         window.StringScapeGenome?.updateContext();
         window.StringScapeGenome?.selectionChanged();
         const infoId = document.getElementById('info-id');
@@ -22376,7 +22745,9 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
             .attr('transform', `translate(${width/2},${height/2})`);
         
         const data = Array.from(counts.entries()).sort((a, b) => b[1] - a[1]).map(([label, count]) => ({label, count}));
-        const colorScale = createPieChartColorScale(mode, data.map(d => d.label));
+        const colorScale = mode === `var::${annotationMentionFile}::Same protein name start`
+            ? label => getCategoricalLegendFillColor(mode, label, catScale(label))
+            : createPieChartColorScale(mode, data.map(d => d.label));
         const pie = d3.pie().value(d => d.count);
         const arc = d3.arc().innerRadius(0).outerRadius(radius);
         
@@ -23912,6 +24283,7 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
     }
 
     function switchView(viewId, historyMeta = null) {
+        markPhysicsDiagnosticTransition('view changed');
         console.log("function switchView(viewId)");
         syncActivePhysicsState(viewId);
         const fromViewId = currentViewId;
@@ -24293,7 +24665,7 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
             const t = Math.max(0, Math.min(1, elapsed / durationMs));
             const nextAlpha = Math.max(0.001, fullNetworkPostBuildAlphaStart * (1 - t));
             alphaSlider.value = String(nextAlpha);
-            updatePhysicsForce();
+            updatePhysicsForce({ gpuSceneChanged: false });
             if (t >= 1) {
                 clearFullNetworkPostBuildCooldown();
             }
@@ -24327,6 +24699,7 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
     }
 
     function togglePhysics(state, reason = 'manual', targetType = null, historyActor = 'Human', recordHistory = true) {
+        markPhysicsDiagnosticTransition(`physics state changed: ${reason}`);
         console.log("function togglePhysics(state)");
         const type = targetType || (isSubnetworkView() ? 'subnetwork' : 'full');
         if (isPhysicsStopped && state) {
@@ -24383,15 +24756,73 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
     }
 
     function updatePhysicsRuntimeLabel() {
+        updateRenderingDeviceControls();
         const label = document.getElementById('physics-runtime-label');
         if (!label) return;
+        const available = !!gpuState.ready && !!gpuState.device && !!gpuState.context;
+        const cpuButton = document.getElementById('physics-cpu-btn');
+        const gpuButton = document.getElementById('physics-gpu-btn');
+        const status = document.getElementById('physics-gpu-status');
+        if (cpuButton) cpuButton.setAttribute('aria-pressed', String(!preferGpuPhysics || !available));
+        if (gpuButton) {
+            gpuButton.disabled = !available;
+            gpuButton.setAttribute('aria-pressed', String(preferGpuPhysics && available));
+        }
+        if (status) status.textContent = gpuState.initializing ? 'Checking GPU availability…' : isSoftwareGpuAdapter(gpuState.adapter) ? 'GPU unavailable: the browser is using a software fallback. Physics uses the CPU.' : !available ? 'GPU unavailable; physics uses the CPU.' : currentViewId !== 'base' && preferGpuPhysics ? 'Subnetwork physics uses the CPU.' : '';
         if (isPhysicsStopped) {
             label.textContent = 'Physics stopped by user';
             return;
         }
-        const usingGpu = currentViewId === 'base' && !!gpuState.ready && !!gpuState.device && !!gpuState.context;
+        const usingGpu = useGpuPhysics();
         label.textContent = usingGpu ? 'Physics run on local GPU' : 'Physics run on local CPU';
     }
+
+    function selectPhysicsDevice(useGpu) {
+        if (useGpu && !gpuState.ready) return;
+        const changed = preferGpuPhysics !== useGpu;
+        preferGpuPhysics = useGpu;
+        if (changed) markPhysicsDiagnosticTransition('physics device changed');
+        physicsDeviceVersion++;
+        gpuState.needsUpload = true;
+        if (currentViewId === 'base') {
+            simulation?.stop();
+            restartActivePhysics();
+        }
+        updatePhysicsRuntimeLabel();
+    }
+    document.getElementById('render-cpu-btn').addEventListener('click', () => { if (preferGpuRendering) { preferGpuRendering = false; markPhysicsDiagnosticTransition('rendering device changed'); } updateRenderingDeviceControls(); draw(); });
+    document.getElementById('render-gpu-btn').addEventListener('click', () => { if (!networkGpuRenderer || !gpuState.ready) return; if (!preferGpuRendering) { preferGpuRendering = true; markPhysicsDiagnosticTransition('rendering device changed'); } updateRenderingDeviceControls(); draw(); });
+    document.getElementById('physics-cpu-btn').addEventListener('click', () => selectPhysicsDevice(false));
+    document.getElementById('physics-gpu-btn').addEventListener('click', () => selectPhysicsDevice(true));
+    document.getElementById('physics-diagnostics-btn').addEventListener('click', () => {
+        const adapterInfo = gpuState.adapter?.info;
+        const report = {
+            format: 'StringScape physics and rendering diagnostics v2',
+            startedAt: physicsDiagnostics.startedAt,
+            downloadedAt: new Date().toISOString(),
+            selectedDevice: preferGpuPhysics && gpuState.ready ? 'GPU' : 'CPU',
+            activeDevice: useGpuPhysics() ? 'GPU' : 'CPU',
+            selectedRendering: preferGpuRendering ? 'GPU' : 'CPU',
+            activeRendering: preferGpuRendering && !!networkGpuRenderer && gpuState.ready ? 'GPU' : 'CPU',
+            view: currentViewId,
+            physicsEnabled: canPhysicsRun(),
+            network: { nodes: nodes.length, links: links.length },
+            settings: Object.fromEntries(['alphaSlider', 'repulsionSlider', 'attractionSlider', 'driftSlider', 'thresholdInput'].map(id => [id, document.getElementById(id)?.value ?? null])),
+            environment: { userAgent: navigator.userAgent, logicalCores: navigator.hardwareConcurrency ?? null, deviceMemoryGB: navigator.deviceMemory ?? null, pixelRatio: window.devicePixelRatio, canvas: { width: canvas.width, height: canvas.height }, gpuAvailable: !!gpuState.ready, softwareFallback: isSoftwareGpuAdapter(gpuState.adapter), gpu: adapterInfo ? { vendor: adapterInfo.vendor, architecture: adapterInfo.architecture, device: adapterInfo.device, description: adapterInfo.description, isFallbackAdapter: adapterInfo.isFallbackAdapter } : null },
+            notes: ['Measurements are grouped by the active full-network physics and network rendering devices when each tick starts.', 'GPU rendering accelerates network primitives; the rest of drawing can still use the CPU.', 'Render stage timings measure CPU wall time in synchronous calls, not completed GPU execution. Link and node preparation include any Canvas 2D work in those loops. Buffer upload includes link style upload when present.', 'GPU mapWait includes GPU queue work and readback synchronization, not GPU execution time alone.', 'CPU tickCallbackAndDraw excludes D3 force calculation. Tick intervals include scheduling; intervals spanning recorded transitions are omitted.', 'Tick elapsedMs uses performance.now() time origin; tick context records the network and settings at tick start.', 'Tick and timing samples are capped at the first 10000 per combination or metric; counts and totals include all samples.', 'Only full-network physics ticks are recorded. Drawing outside those ticks and asynchronous secondary-view rendering are not timed.'],
+            transitions: physicsDiagnostics.transitions,
+            combinations: Object.fromEntries(Object.entries(physicsDiagnostics.combinations).map(([key, value]) => {
+                const { lastTick, lastGeneration, ...record } = value;
+                return [key, record];
+            }))
+        };
+        const url = URL.createObjectURL(new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' }));
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = 'stringscape-physics-rendering-diagnostics.json';
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+    });
 
     function isPointerOverNode(clientX, clientY, node) {
         if (!node) return false;
@@ -24452,9 +24883,11 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
             annotation = words.slice(0, 30).join(' ') + '...';
         }
         const annotationText = escapeHtml(annotation);
+        const preferredName = getPreferredProteinName(node.id);
+        const heading = preferredName && preferredName !== node.id ? `${preferredName} (${node.id})` : node.id;
 
         tooltip.innerHTML = `
-            <div style="font-size:14px; font-weight:700; margin-bottom:10px; line-height:1.2;">${escapeHtml(node.id)}</div>
+            <div style="font-size:14px; font-weight:700; margin-bottom:10px; line-height:1.2;">${escapeHtml(heading)}</div>
             <div style="line-height:1.3;">Localization: ${locationText}</div>
             <div style="line-height:1.3;">Annotation: ${annotationText}</div>
             ${colorRows.map(([label, value]) => `<div style="line-height:1.3;">${escapeHtml(label)}: ${escapeHtml(value)}</div>`).join('')}
@@ -27039,7 +27472,7 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
             return;
         }
 
-        const useGpuBasePhysics = currentViewId === 'base' && gpuState.ready && gpuState.device && gpuState.context;
+        const useGpuBasePhysics = useGpuPhysics();
 
         // Self-heal: if base view is GPU-eligible but loop is not running, restart it.
         if (useGpuBasePhysics && physicsEnabled && !gpuAnimationRunning) {
@@ -27084,7 +27517,12 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
         const visibilityMode = document.getElementById('linkVisibilityMode').value, glowVal = +document.getElementById('glowSlider').value, threshold = +document.getElementById('thresholdInput').value;
         const linkWidthMultiplier = +document.getElementById('linkWidthSlider')?.value || 1;
         const isSearching = effectiveSelection.size > 0;
+        const gpuRendering = preferGpuRendering && !!networkGpuRenderer && gpuState.ready;
         if (linkOpacity > 0) {
+            const linkPreparationStart = activeRenderDiagnostics && gpuRendering ? performance.now() : 0;
+            const linkWidthMode = document.getElementById('linkWidthMode')?.value || 'none';
+            let cachedGpuLinks = gpuRendering && linkMode === 'score' && ['none', 'mono', 'score'].includes(linkWidthMode) && !isSearching && pathEdges.size === 0 && selectedLinks.size === 0;
+            let gpuLinkCount = 0;
             let activeLinks = drawLinks.filter(l => l.value >= threshold);
             const linkLabelsToDraw = [];
             const zoomStart = 1.0;
@@ -27101,11 +27539,20 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
                 });
             }
 
+            const sharedPositions = cachedGpuLinks && currentViewId === 'base' && drawNodes === nodes && gpuRenderSharedPositions === gpuState.nodeBuffer && !gpuState.needsUpload ? gpuRenderSharedPositions : null;
+            const nodeOrderChanged = cachedGpuLinks ? prepareGpuLinkNodes(drawNodes, !sharedPositions) : false;
+            if (cachedGpuLinks && !activeLinks.every(link => gpuCachedLinks.nodeIndex.has(link.source) && gpuCachedLinks.nodeIndex.has(link.target))) cachedGpuLinks = false;
+            const gpuLinks = gpuRendering && !cachedGpuLinks ? gpuRenderArray(1, drawLinks.length) : null;
+            const cacheSignature = JSON.stringify([linkMode, linkWidthMode, linkOpacity, geneLinkOpacity, linkWidthMultiplier, visibilityMode, selectionTargetMode]);
+            const forceLinkStyles = cachedGpuLinks && prepareGpuLinkCache(activeLinks.length, cacheSignature, networkGpuRenderer);
+            let linkStylesChanged = !!forceLinkStyles;
+            let linkEndpointsChanged = !!forceLinkStyles || nodeOrderChanged;
+
             activeLinks.forEach(l => {
-                const isPath = pathEdges.has(getUndirectedEdgeKey(l.source.id, l.target.id));
-                const isSelected = selectionTargetMode === 'links' && selectedLinks.has(getLinkEdgeKey(l));
+                const isPath = !cachedGpuLinks && pathEdges.has(getUndirectedEdgeKey(l.source.id, l.target.id));
+                const isSelected = !cachedGpuLinks && selectionTargetMode === 'links' && selectedLinks.has(getLinkEdgeKey(l));
                 const isHigh = isSelected || (isSearching && (effectiveSelection.has(l.source.id) || effectiveSelection.has(l.target.id)));
-                const style = computeLinkRenderStyle(l, {
+                const styleOptions = {
                     isPath,
                     isHigh,
                     isSelected,
@@ -27114,28 +27561,57 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
                     linkMode,
                     linkBaseColor: linkBaseCol,
                     linkWidthMultiplier
-                });
-                ctx.beginPath(); ctx.moveTo(l.source.x, l.source.y); ctx.lineTo(l.target.x, l.target.y);
-                ctx.globalAlpha = style.alpha;
-                ctx.strokeStyle = style.color;
+                };
+                const cachedStyle = cachedGpuLinks ? cachedGpuLinkStyle(l, gpuLinkCount, styleOptions, forceLinkStyles) : null;
+                const style = cachedStyle ? cachedStyle.style : computeLinkRenderStyle(l, styleOptions);
+                if (cachedStyle?.changed) linkStylesChanged = true;
                 const scaledLinkWidth = style.width;
-                ctx.lineWidth = scaledLinkWidth;
-                ctx.stroke();
-                if (l._ssArrowVisible !== 'hide') drawLinkDirectionArrow(ctx, l.source, l.target, style.color, scaledLinkWidth);
+                const drawArrow = linkDirectionEnabled && l._ssArrowVisible !== 'hide';
+                if (!gpuRendering || drawArrow) {
+                    ctx.globalAlpha = style.alpha;
+                    ctx.strokeStyle = style.color;
+                    ctx.lineWidth = scaledLinkWidth;
+                }
+                if (cachedGpuLinks) {
+                    const offset = gpuLinkCount++ * 2;
+                    const sourceIndex = gpuCachedLinks.nodeIndex.get(l.source), targetIndex = gpuCachedLinks.nodeIndex.get(l.target);
+                    if (gpuCachedLinks.endpoints[offset] !== sourceIndex || gpuCachedLinks.endpoints[offset + 1] !== targetIndex) linkEndpointsChanged = true;
+                    gpuCachedLinks.endpoints[offset] = sourceIndex; gpuCachedLinks.endpoints[offset + 1] = targetIndex;
+                } else if (gpuRendering) {
+                    const offset = gpuLinkCount++ * 16;
+                    gpuLinks[offset] = l.source.x; gpuLinks[offset + 1] = l.source.y;
+                    gpuLinks[offset + 2] = l.target.x; gpuLinks[offset + 3] = l.target.y;
+                    gpuLinks[offset + 4] = scaledLinkWidth;
+                    gpuWriteColor(gpuLinks, offset + 8, style.color, style.alpha);
+                }
+                else { ctx.beginPath(); ctx.moveTo(l.source.x, l.source.y); ctx.lineTo(l.target.x, l.target.y); ctx.stroke(); }
+                if (drawArrow) drawLinkDirectionArrow(ctx, l.source, l.target, style.color, scaledLinkWidth);
 
-                if (zoomAlpha > 0 && (l._ssLabelVisible || linkLabelToggle) === 'show' && ctx.globalAlpha > 0) {
+                if (zoomAlpha > 0 && (l._ssLabelVisible || linkLabelToggle) === 'show' && style.alpha > 0) {
                     const label = getLinkLabelForLink(l);
                     if (label) {
                         linkLabelsToDraw.push({
                             x: (l.source.x + l.target.x) * 0.5,
                             y: (l.source.y + l.target.y) * 0.5,
                             text: label,
-                            alpha: ctx.globalAlpha
+                            alpha: style.alpha
                         });
                     }
                 }
             });
 
+            if (linkPreparationStart) recordRenderStage('render.linkPreparation', performance.now() - linkPreparationStart);
+            const gpuLinksDrawn = !gpuRendering || (cachedGpuLinks ? drawGpuCachedLinks(gpuLinkCount, drawNodes.length, linkEndpointsChanged, linkStylesChanged, sharedPositions) : drawGpuPrimitives(gpuLinks, gpuLinkCount, 1));
+            if (!gpuLinksDrawn) {
+                for (const l of activeLinks) {
+                    const isPath = pathEdges.has(getUndirectedEdgeKey(l.source.id, l.target.id));
+                    const isSelected = selectionTargetMode === 'links' && selectedLinks.has(getLinkEdgeKey(l));
+                    const isHigh = isSelected || (isSearching && (effectiveSelection.has(l.source.id) || effectiveSelection.has(l.target.id)));
+                    const style = computeLinkRenderStyle(l, { isPath, isHigh, isSelected, isSearching, visibilityMode, linkMode, linkBaseColor: linkBaseCol, linkWidthMultiplier });
+                    ctx.globalAlpha = style.alpha; ctx.strokeStyle = style.color; ctx.lineWidth = style.width;
+                    ctx.beginPath(); ctx.moveTo(l.source.x, l.source.y); ctx.lineTo(l.target.x, l.target.y); ctx.stroke();
+                }
+            }
             if (linkLabelsToDraw.length) {
                 if (zoomAlpha > 0) {
                     const zoomKLabels = Math.max(transform.k || 1, 1e-6);
@@ -27164,6 +27640,9 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
 
         const currentNodeColorMode = document.getElementById('colorMode')?.value || 'layer';
         const nowMs = Date.now();
+        const nodePreparationStart = activeRenderDiagnostics && gpuRendering ? performance.now() : 0;
+        const gpuNodes = gpuRendering ? gpuRenderArray(0, drawNodes.length) : null;
+        let gpuNodeCount = 0;
         drawNodes.forEach(n => {
             const isPath = pathNodes.has(n.id), isHigh = isSearching && effectiveSelection.has(n.id);
             let nodeAlpha = 1;
@@ -27192,10 +27671,23 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
                 : (isEnrichmentCategoryColorMode(currentNodeColorMode) ? getEnrichmentCategoryColorForNode(n.id, currentNodeColorMode, nowMs) : currentNodeColorMode === 'complex_pdbs' ? getComplexPdbColorForNode(n.id, nowMs) : (n.col || "#4caf50"));
             ctx.globalAlpha = nodeAlpha;
             const nodeRadius = n._ssSize ?? n.r ?? 5;
-            ctx.beginPath(); ctx.arc(n.x, n.y, nodeRadius, 0, 2 * Math.PI); ctx.fillStyle = nodeColor;
             const effectiveGlow = n._ssGlow ?? glowVal;
-            if (effectiveGlow > 0 && nodeAlpha > 0.3 && (!isSearching || isHigh || isPath)) { ctx.shadowBlur = effectiveGlow * 0.4; ctx.shadowColor = d3.color(nodeColor).brighter(effectiveGlow / 250); } else ctx.shadowBlur = 0;
-            ctx.fill(); ctx.shadowBlur = 0; ctx.strokeStyle = isPath ? "#ff4444" : (n.borderCol || d3.color(nodeColor).brighter(1)); ctx.lineWidth = isPath ? 4 : (n.borderWidth ?? 1); ctx.stroke();
+            const hasGlow = effectiveGlow > 0 && nodeAlpha > 0.3 && (!isSearching || isHigh || isPath);
+            const borderColor = isPath ? "#ff4444" : (n.borderCol || (gpuRendering ? gpuRenderDefaultBorder(nodeColor) : d3.color(nodeColor).brighter(1)));
+            const borderWidth = isPath ? 4 : (n.borderWidth ?? 1);
+            // Canvas retains glow, which requires a blur beyond the circle shader.
+            if (gpuRendering && !hasGlow) {
+                const offset = gpuNodeCount++ * 16;
+                gpuNodes[offset] = n.x; gpuNodes[offset + 1] = n.y;
+                gpuNodes[offset + 2] = nodeRadius; gpuNodes[offset + 4] = borderWidth;
+                gpuWriteColor(gpuNodes, offset + 8, nodeColor, nodeAlpha);
+                gpuWriteColor(gpuNodes, offset + 12, borderColor, nodeAlpha);
+            } else {
+                ctx.beginPath(); ctx.arc(n.x, n.y, nodeRadius, 0, 2 * Math.PI); ctx.fillStyle = nodeColor;
+                if (hasGlow) { ctx.shadowBlur = effectiveGlow * 0.4; ctx.shadowColor = d3.color(nodeColor).brighter(effectiveGlow / 250); } else ctx.shadowBlur = 0;
+                ctx.fill(); ctx.strokeStyle = borderColor; ctx.lineWidth = borderWidth; ctx.stroke();
+            }
+            ctx.shadowBlur = 0;
             if (isEmbeddingReferenceNode(n.id)) {
                 ctx.beginPath();
                 ctx.arc(n.x, n.y, (n.r || 5) + 4, 0, 2 * Math.PI);
@@ -27204,6 +27696,12 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
                 ctx.stroke();
             }
         });
+
+        if (nodePreparationStart) recordRenderStage('render.nodePreparation', performance.now() - nodePreparationStart);
+        if (gpuRendering && !drawGpuPrimitives(gpuNodes, gpuNodeCount, 0)) {
+            // Retry the complete frame with the CPU renderer after device failure.
+            requestAnimationFrame(draw);
+        }
 
         // Reset opacity for tools
         ctx.globalAlpha = 1.0;
@@ -28238,7 +28736,7 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
     }
     setLinkBrightness(0.7);
 
-    function updatePhysicsForce() {
+    function updatePhysicsForce({ gpuSceneChanged = true } = {}) {
         console.log("function updatePhysicsForce()");
         const rep = +document.getElementById('repulsionSlider').value, att = +document.getElementById('attractionSlider').value, alp = +document.getElementById('alphaSlider').value, drift = +document.getElementById('driftSlider').value;
         const clusterByVariable = +document.getElementById('clusterVariableSlider')?.value || 0;
@@ -28300,7 +28798,7 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
                 sim.force("cluster-y", d3.forceY(d => clusterCenters.get(d.id)?.y ?? (window.innerHeight / 2)).strength(d => clusterCenters.has(d.id) ? clusterBlend : 0));
             }
 
-            if (canPhysicsRun()) { restartActivePhysics((isBuilding || isSettling) ? 0.5 : alp); }
+            if (canPhysicsRun()) { restartActivePhysics((isBuilding || isSettling) ? 0.5 : alp, { invalidateGpuScene: gpuSceneChanged }); }
             customPhysicsTimer?.end();
         }
     }
@@ -28550,7 +29048,8 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
                         n.col = getCategoricalNodeColor(mode, categoryValue, valueScale(categoryValue));
                     } else {
                         const categoryValue = normalizedRawValue;
-                        n.col = getCategoricalNodeColor(mode, categoryValue, catScale(categoryValue));
+                        const scale = cfg.fileName === annotationMentionFile && cfg.variable === 'Same protein name start' ? valueScale : catScale;
+                        n.col = getCategoricalNodeColor(mode, categoryValue, scale(categoryValue));
                     }
                 }
             }
@@ -28634,6 +29133,8 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
         const localizationScale = mode === 'localization'
             ? getLocalizationColorScale(activeNodes, builtInColorSource)
             : null;
+        const selectedLegendIds = getEffectiveSelectedNodesSet();
+        const selectionFilterActive = filterLegendBySelected && selectedLegendIds.size > 0;
 
         // Store current color mode for pie/histogram views
         currentColorMode = mode;
@@ -28778,11 +29279,34 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
 
             if (chartToggleOpen.pie) {
                 const chartDiv = toggleContainer.append("div").style("margin-top", "8px").style("display", "flex").style("justify-content", "center");
-                renderMiniPieChart(chartDiv.node(), counts, mode, catScale);
+                const pieScale = mode === `var::${annotationMentionFile}::Same protein name start`
+                    ? buildCustomVariableColourContext(mode, activeNodes).valueScale : catScale;
+                renderMiniPieChart(chartDiv.node(), counts, mode, pieScale);
                 chartDiv.style("cursor", "pointer").on("click", () => {
-                    switchView(getMiniChartNavigationTarget(`pie_chart`));
+                    const target = getMiniChartNavigationTarget('pie_chart');
+                    if (target === 'pie_chart' && selectionFilterActive) pieDataSource = 'selected';
+                    switchView(target);
                 });
             }
+        };
+
+        const selectedLegendNodes = () => {
+            return activeNodes.filter(node => selectedLegendIds.has(node.id));
+        };
+        const legendCountNodes = selectionFilterActive ? selectedLegendNodes() : activeNodes;
+        const addSelectedLegendFilter = () => {
+            const row = legendControls.append('label')
+                .attr('class', 'analytics-toggle-row')
+                .style('width', '100%')
+                .style('justify-content', 'space-between')
+                .style('margin-bottom', '8px');
+            row.append('span').text('Filter by selected');
+            row.append('input').attr('class', 'settings-switch').attr('type', 'checkbox')
+                .attr('role', 'switch').property('checked', filterLegendBySelected)
+                .on('change', function() {
+                    filterLegendBySelected = this.checked;
+                    refreshLegendForCurrentViewOnly();
+                });
         };
 
         // Helper function to create histogram toggle button
@@ -29250,14 +29774,19 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
             }
 
             if (childMode) {
+                addSelectedLegendFilter();
                 const selectedLabel = childMode;
                 const counts = new Map();
-                activeNodes.forEach(d => {
+                legendCountNodes.forEach(d => {
                     const v = String(getCustomVariableValue(d, mode) ?? '').trim() || 'N/A';
                     if (v === selectedLabel) counts.set('Selected', (counts.get('Selected') || 0) + 1);
                     else counts.set('Others', (counts.get('Others') || 0) + 1);
                 });
                 Array.from(counts.entries()).forEach(([lbl,cnt]) => {
+                    if (selectionFilterActive && !selectedLegendNodes().some(d => {
+                        const value = String(getCustomVariableValue(d, mode) ?? '').trim() || 'N/A';
+                        return (value === selectedLabel ? 'Selected' : 'Others') === lbl;
+                    })) return;
                     const item = legend.append('div').attr('class', 'legend-item');
                     let color;
                     if (lbl === 'Selected') {
@@ -29367,12 +29896,12 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
                         label: 'N/A',
                         count: missingCount,
                         defaultColor: '#777',
-                        onActivate: () => handleLegendHighlight(mode, 'N/A')
+                        onActivate: event => handleLegendHighlight(mode, 'N/A', event.shiftKey)
                     });
                 }
             } else {
                 const counts = new Map();
-                activeNodes.forEach(d => {
+                legendCountNodes.forEach(d => {
                     const k = String(getCustomVariableValue(d, mode) ?? '').trim() || 'N/A';
                     const categories = isEnrichmentCategoryColorMode(mode) ? k.split('; ') : [k];
                     categories.forEach(category => counts.set(category, (counts.get(category) || 0) + 1));
@@ -29386,18 +29915,23 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
                     ? [...orderedValues, 'N/A']
                     : orderedValues;
                 createPieChartToggle(counts, mode, selection.cfg.variable);
+                addSelectedLegendFilter();
+                const selectedCategories = new Set(selectedLegendNodes().flatMap(d => {
+                    const value = String(getCustomVariableValue(d, mode) ?? '').trim() || 'N/A';
+                    return isEnrichmentCategoryColorMode(mode) ? value.split('; ') : [value];
+                }));
                 const valueScale = d3.scaleOrdinal(d3.schemeTableau10).domain(orderVals);
-                orderVals.slice(0,50).forEach(lbl => {
+                (selectionFilterActive ? orderVals.filter(lbl => selectedCategories.has(lbl)) : orderVals).slice(0,50).forEach(lbl => {
                     const cnt = counts.get(lbl) || 0;
-                    const color = customVariableColourContext.isMentionCount ? customVariableColourContext.mentionCountColor(lbl) : isEnrichmentCategoryColorMode(mode) ? getEnrichmentCategoryDefaultColor(mode, lbl) : (effectiveType === 'Categorical - Nominal') ? catScale(lbl) : valueScale(lbl);
+                    const color = customVariableColourContext.isMentionCount ? customVariableColourContext.mentionCountColor(lbl) : isEnrichmentCategoryColorMode(mode) ? getEnrichmentCategoryDefaultColor(mode, lbl) : (cfg.fileName === annotationMentionFile && cfg.variable === 'Same protein name start') ? customVariableColourContext.valueScale(lbl) : (effectiveType === 'Categorical - Nominal') ? catScale(lbl) : valueScale(lbl);
                     appendCategoricalLegendItem(legend, {
                         mode,
                         label: lbl,
                         count: cnt,
                         defaultColor: color,
-                        onActivate: () => {
-                            handleLegendHighlight(mode, lbl);
-                            if (currentViewId === 'Embeddings') handleEmbeddingLegendHighlight(mode, lbl);
+                        onActivate: event => {
+                            handleLegendHighlight(mode, lbl, event.shiftKey);
+                            if (currentViewId === 'Embeddings') handleEmbeddingLegendHighlight(mode, lbl, event.shiftKey);
                         }
                     });
                 });
@@ -29413,19 +29947,24 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
             ];
             const categoryCounts = speciesCategories.map(category => ({
                 ...category,
-                count: activeNodes.filter(node => {
+                count: legendCountNodes.filter(node => {
                     const presence = getSpeciesPresenceForNode(node, speciesPresenceMap);
                     return presence.size === category.presence.size && Array.from(category.presence).every(taxon => presence.has(taxon));
                 }).length
             }));
             createPieChartToggle(new Map(categoryCounts.map(category => [category.label, category.count])), mode, 'Species');
+            addSelectedLegendFilter();
             categoryCounts.forEach(category => {
+                if (selectionFilterActive && !selectedLegendNodes().some(node => {
+                    const presence = getSpeciesPresenceForNode(node, speciesPresenceMap);
+                    return presence.size === category.presence.size && Array.from(category.presence).every(taxon => presence.has(taxon));
+                })) return;
                 appendCategoricalLegendItem(legend, {
                     mode,
                     label: category.label,
                     count: category.count,
                     defaultColor: category.color,
-                    onActivate: () => handleLegendHighlight(mode, category.label)
+                    onActivate: event => handleLegendHighlight(mode, category.label, event.shiftKey)
                 });
             });
         } else if (['paralogues', 'characterization', 'localization', 'biological_process', 'layer', 'collection', 'complex_pdbs', 'complex_pdbs_combined', 'chromosome', 'strand'].includes(mode)) {
@@ -29433,7 +29972,7 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
                 ? resolveBuiltInColorSource(mode, activeNodes)
                 : null;
             const counts = new Map();
-            activeNodes.forEach(d => {
+            legendCountNodes.forEach(d => {
                 let key = mode === 'layer'
                     ? (d.layer === 99 ? "Disconnected" : `Layer ${d.layer}`)
                     : (mode === 'characterization'
@@ -29453,23 +29992,38 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
             });
             if (mode === 'collection') {
                 counts.clear();
-                const noCollectionCount = activeNodes.filter(n => getNodeCollectionMemberships(n.id).length === 0).length;
+                const noCollectionCount = legendCountNodes.filter(n => getNodeCollectionMemberships(n.id).length === 0).length;
                 if (noCollectionCount > 0) counts.set('No Collection', noCollectionCount);
                 collections.forEach((coll, name) => {
-                    const count = activeNodes.filter(n => coll?.nodeIds?.has(n.id)).length;
+                    const count = legendCountNodes.filter(n => coll?.nodeIds?.has(n.id)).length;
                     if (count > 0) counts.set(name, count);
                 });
             } else if (mode === 'complex_pdbs') {
                 counts.clear();
-                activeNodes.forEach(node => {
+                legendCountNodes.forEach(node => {
                     getComplexPdbMemberships(node.id).forEach(pdbId => {
                         counts.set(pdbId, (counts.get(pdbId) || 0) + 1);
                     });
                 });
             }
             createPieChartToggle(counts, mode, mode === 'complex_pdbs' ? 'Complexes (from PDBs)' : mode);
+            addSelectedLegendFilter();
             const sortedCounts = Array.from(counts.entries()).sort((a,b) => { if (a[0] === "Disconnected") return 1; if (b[0] === "Disconnected") return -1; if (mode === 'layer') return parseInt(a[0].split(' ')[1]) - parseInt(b[0].split(' ')[1]); return b[1] - a[1]; });
-            const visibleCounts = ['complex_pdbs', 'complex_pdbs_combined', 'paralogues'].includes(mode) ? sortedCounts : sortedCounts.slice(0, 30);
+            const selectedCategories = new Set(selectedLegendNodes().flatMap(node => {
+                if (mode === 'layer') return [node.layer === 99 ? 'Disconnected' : `Layer ${node.layer}`];
+                if (mode === 'collection') return getNodeCollectionMemberships(node.id).length ? getNodeCollectionMemberships(node.id) : ['No Collection'];
+                if (mode === 'complex_pdbs') return getComplexPdbMemberships(node.id);
+                if (mode === 'complex_pdbs_combined') return [getCombinedPdbGroup(node.id)];
+                if (mode === 'paralogues') return [getParalogueGroup(node.id)];
+                if (mode === 'characterization') return [getCharacterizationValue(node.id)];
+                if (mode === 'localization') return [getBuiltInColorValueFromSource(node.id, mode, builtInSource)];
+                if (mode === 'biological_process') return [getBiologicalProcessKey(node.id)];
+                if (mode === 'strand') return [getGenomeGeneValue(node, 'strand')];
+                if (mode === 'chromosome') return [getGenomeChromosomeValue(node)];
+                return [proteinMetadata.get(node.id)?.[mode] || 'Unknown'];
+            }));
+            const filteredCounts = selectionFilterActive ? sortedCounts.filter(([label]) => selectedCategories.has(label)) : sortedCounts;
+            const visibleCounts = ['complex_pdbs', 'complex_pdbs_combined', 'paralogues'].includes(mode) ? filteredCounts : filteredCounts.slice(0, 30);
             visibleCounts.forEach(([lbl, cnt]) => {
                 const color = mode === 'complex_pdbs_combined' ? (lbl === 'No complex' ? '#444' : ensureCombinedPdbColorState().colorScale(lbl)) : mode==='strand'?getGenomeStrandDefaultColor(lbl):mode === 'chromosome'?getGenomeChromosomeDefaultColor(lbl):mode === 'paralogues'
                     ? (lbl === 'No paralogues' ? '#888888' : ensureParalogueColourState().colorScale(lbl))
@@ -29487,10 +30041,10 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
                     label: lbl,
                     count: cnt,
                     defaultColor: color,
-                    onActivate: () => {
-                        handleLegendHighlight(mode, lbl);
+                    onActivate: event => {
+                        handleLegendHighlight(mode, lbl, event.shiftKey);
                         if (currentViewId === 'Embeddings') {
-                            handleEmbeddingLegendHighlight(mode, lbl);
+                            handleEmbeddingLegendHighlight(mode, lbl, event.shiftKey);
                         }
                     }
                 });
@@ -29648,7 +30202,7 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
         }
     }
 
-    function handleLegendHighlight(mode, value) {
+    function handleLegendHighlight(mode, value, additive = false) {
         console.log(`function handleLegendHighlight(mode: ${mode}, value: ${value})`);
         const activeNodes = (currentViewId === 'base' || currentViewId === 'Venn Diagram' || currentViewId === 'Scatter Plot' || (currentViewId === 'Embeddings' || currentViewId === 'Genome'))
             ? nodes
@@ -29694,7 +30248,7 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
             return proteinMetadata.get(n.id)?.[mode] === value;
         });
         if (matches.length > 0) {
-            applySearchLogic(matches, value, null, { undoOnly: true });
+            applySearchLogic(matches, value, null, { undoOnly: true }, additive);
             aiRecordSelectByCategoryHistory(mode, value, 'Human');
             if (mode === 'complex_pdbs_combined' &&
                 (currentViewId === 'base' || currentViewId === 'selected' || collections.has(currentViewId))) {
@@ -29709,7 +30263,9 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
         
         // Also update pie chart wedge selection if in pie chart view
         if (currentViewId === 'pie_chart') {
-            if (isAdditiveMode || isSubtractMode || isIntersectMode) {
+            if (additive) {
+                selectedWedges.add(value);
+            } else if (isAdditiveMode || isSubtractMode || isIntersectMode) {
                 if (selectedWedges.has(value)) {
                     selectedWedges.delete(value);
                 } else {
@@ -29724,7 +30280,7 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
         draw();
     }
 
-    function handleEmbeddingLegendHighlight(mode, value) {
+    function handleEmbeddingLegendHighlight(mode, value, additive = false) {
         console.log(`function handleEmbeddingLegendHighlight(mode: ${mode}, value: ${value})`);
         if (currentViewId !== 'Embeddings') return;
         
@@ -29778,7 +30334,7 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
             const inter = new Set();
             embeddingPointIds.forEach(id => { if (finalSet.has(id)) inter.add(id); });
             finalSet = inter;
-        } else if (isAdditiveMode) {
+        } else if (additive || isAdditiveMode) {
             embeddingPointIds.forEach(id => finalSet.add(id));
         } else {
             finalSet = embeddingPointIds;
@@ -29854,7 +30410,7 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
         aiRecordSelectByRangeHistory(mode, minV, maxV, 'Human');
     }
 
-    function applySearchLogic(matches, queryStr, searchSummary = null, historyMeta = null) {
+    function applySearchLogic(matches, queryStr, searchSummary = null, historyMeta = null, additive = false) {
         console.log(`function applySearchLogic(matches: ${matches.length}, queryStr: ${queryStr})`);
         const matchIds = new Set(matches.map(m => m.id));
         const currentSelection = new Set(getEffectiveSelectedNodesSet());
@@ -29879,7 +30435,7 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
                 if (finalSet.has(id)) inter.add(id);
             });
             finalSet = inter;
-        } else if (isAdditiveMode) {
+        } else if (additive || isAdditiveMode) {
             matchIds.forEach(id => finalSet.add(id));
         } else {
             finalSet = matchIds;
@@ -30519,7 +31075,13 @@ Motility without chemotaxis => (flagell* OR cili* OR motility OR motile) AND NOT
         updateMergeControls();
     }
 
-    function rebuildAccessoryDataFromUploads() {
+    function measureLoadStageSync(report, name, work, details = {}) {
+        const start = performance.now();
+        try { return work(); }
+        finally { if (report) report.stages.push({ name, ...details, startMs: start - report.started, durationMs: performance.now() - start }); }
+    }
+
+    function rebuildAccessoryDataFromUploads(report = null) {
         genomeProteinVersion++;
         genomeEnrichmentIndex = null;
         window.StringScapeGenome?.invalidateProteins();
@@ -30538,30 +31100,37 @@ Motility without chemotaxis => (flagell* OR cili* OR motility OR motile) AND NOT
             const lowerName = fileName.toLowerCase();
             const isFasta = lowerName.endsWith('.fa') || lowerName.endsWith('.fasta') || lowerName.endsWith('.faa') || lowerName.endsWith('.fna');
             if (isFasta) {
-                parseFastaAccessoryFile(fileName, text);
+                measureLoadStageSync(report, 'Parse accessory file', () => parseFastaAccessoryFile(fileName, text), { file: fileName });
             } else {
-                parseAccessoryFile(fileName, text);
-                ingestProteinMetadataFromAccessory(fileName, text);
-                ingestProteinAliasLinksFromAccessory(fileName, text);
+                measureLoadStageSync(report, 'Parse accessory file', () => parseAccessoryFile(fileName, text, { deferRebuild: true }), { file: fileName });
+                const prepared = measureLoadStageSync(report, 'Inspect protein headers', () => prepareProteinIngestion(text, fileName, accessoryDataFiles[fileName]), { file: fileName });
+                measureLoadStageSync(report, 'Ingest protein metadata', () => ingestProteinMetadataFromAccessory(fileName, text, { deferRebuild: true, prepared }), { file: fileName });
+                measureLoadStageSync(report, 'Ingest protein aliases', () => ingestProteinAliasLinksFromAccessory(fileName, text, { prepared }), { file: fileName });
             }
         });
 
         variableConfigs.push(...pythonConfigs);
         if (pythonValues) accessoryVariableValues['Python-generated'] = pythonValues;
-        buildVariableConfigs();
-        updateColorModeOptions();
-        refreshVariableFileList();
-        updateUploadedListsUI();
-        updateNodeLabelFieldOptions();
-        updateSearchScopeOptions();
-        updateMindMapControls();
-        refreshInfoBoxFromSelection();
-        refreshProteinComplexStructuresViewIfOpen();
-        if (currentViewId === 'Mind Map' && mindMapSourceFile) {
-            centerMindMapView();
-            draw();
-        }
-        updateSizesAndColors();
+        measureLoadStageSync(report, 'Build accessory value indexes', () => rebuildAccessoryVariableValueIndexes());
+        measureLoadStageSync(report, 'Build accessory variable configuration', () => {
+            buildVariableConfigs();
+            Object.keys(accessoryDataFiles).forEach(applyAccessoryAutoSplit);
+        });
+        measureLoadStageSync(report, 'Refresh accessory interface', () => {
+            updateColorModeOptions();
+            refreshVariableFileList();
+            updateUploadedListsUI();
+            updateNodeLabelFieldOptions();
+            updateSearchScopeOptions();
+            updateMindMapControls();
+            refreshInfoBoxFromSelection();
+            refreshProteinComplexStructuresViewIfOpen();
+            if (currentViewId === 'Mind Map' && mindMapSourceFile) {
+                centerMindMapView();
+                draw();
+            }
+            updateSizesAndColors();
+        });
     }
 
     function isGzipName(fileName) {
@@ -30646,19 +31215,21 @@ Motility without chemotaxis => (flagell* OR cili* OR motility OR motile) AND NOT
         await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
 
         for (let i = 0; i < targetFiles.length; i++) {
-            const file = await normalizeUploadedFile(targetFiles[i]);
+            const fileStart = performance.now();
+            const file = await measureLoadStage(progressOptions.report, 'Normalize interaction file', () => normalizeUploadedFile(targetFiles[i]), {file: targetFiles[i].name});
             aiWorkspaceOriginalFiles.set(file.name, file);
-            const text = await file.text();
+            const text = await measureLoadStage(progressOptions.report, 'Read file text', () => file.text(), {file: file.name});
             uploadedFileViewerData[file.name] = { text };
             uploadedInteractionFiles[file.name] = text;
-            aiAppendActionHistory('Human', `Uploaded interaction file`, [
-                `# Uploaded file: ${file.name}`
-            ]);
+            measureLoadStageSync(progressOptions.report, 'Record upload history', () => aiAppendActionHistory('Human', `Uploaded interaction file`, [`# Uploaded file: ${file.name}`], 'Actions', {batch: progressOptions.historyBatch, report: progressOptions.report}), {file: file.name});
+            progressOptions.report?.stages.push({ name: 'Read interaction file', file: file.name, startMs: fileStart - progressOptions.report.started, durationMs: performance.now() - fileStart });
             if (progressBar) progressBar.style.width = `${Math.round(((i + 1) / targetFiles.length) * 100)}%`;
             if (typeof progressOptions.onProgress === 'function') progressOptions.onProgress(i + 1, targetFiles.length);
         }
 
-        rebuildInteractionDataFromUploads();
+        progressOptions.onStage?.('Building interaction index…');
+        await yieldForLoadProgress();
+        await measureLoadStage(progressOptions.report, 'Build interaction index', () => rebuildInteractionDataFromUploads());
         if (progressBar) progressBar.style.width = '100%';
         setTimeout(() => { if (progressWrapper) progressWrapper.style.display = 'none'; }, 300);
     }
@@ -30673,10 +31244,13 @@ Motility without chemotaxis => (flagell* OR cili* OR motility OR motile) AND NOT
         await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
         let processed = 0, expressionLoaded = false, mutationLoaded = false;
         for (let file of targetFiles) {
-            file = await normalizeUploadedFile(file);
+            const original = file;
+            const fileStart = performance.now();
+            try {
+            file = await measureLoadStage(progressOptions.report, 'Normalize accessory file', () => normalizeUploadedFile(file), {file: original.name});
             aiWorkspaceOriginalFiles.set(file.name, file);
             if (/\.mutation\.(?:vcf|json)$/i.test(file.name)) {
-                const text = await file.text();
+                const text = await measureLoadStage(progressOptions.report, 'Read file text', () => file.text(), {file: file.name});
                 window.StringScapeMutations.add(file.name, text);
                 mutationLoaded = true;
                 uploadedAccessoryFiles[file.name] = text;
@@ -30687,7 +31261,7 @@ Motility without chemotaxis => (flagell* OR cili* OR motility OR motile) AND NOT
             }
             if (/\.expression\.(?:csv|tsv|txt|json)$/i.test(file.name)) {
                 const prepared = progressOptions.expressionPrepared?.name === file.name ? progressOptions.expressionPrepared : null;
-                const text = prepared?.text ?? await file.text();
+                const text = prepared?.text ?? await measureLoadStage(progressOptions.report, 'Read file text', () => file.text(), {file: file.name});
                 window.StringScapeExpression.add(file.name, text, prepared);
                 expressionLoaded = true;
                 uploadedAccessoryFiles[file.name] = text;
@@ -30700,7 +31274,7 @@ Motility without chemotaxis => (flagell* OR cili* OR motility OR motile) AND NOT
                 let summary;
                 try { summary = await window.StringScapeGenome.add(file); }
                 catch (error) { if (progressWrapper) progressWrapper.style.display = 'none'; throw error; }
-                aiAppendActionHistory(progressOptions.actor==='AI'?'AI':'Human', 'Uploaded genome file', [`# Uploaded file: ${file.name}`]);
+                measureLoadStageSync(progressOptions.report, 'Record upload history', () => aiAppendActionHistory(progressOptions.actor==='AI'?'AI':'Human', 'Uploaded genome file', [`# Uploaded file: ${file.name}`], 'Actions', {batch: progressOptions.historyBatch, report: progressOptions.report}), {file: file.name});
                 uploadedAccessoryFiles[file.name] = summary;
                 uploadedFileViewerData[file.name] = { text: summary };
                 updateUploadedListsUI();
@@ -30728,14 +31302,12 @@ Motility without chemotaxis => (flagell* OR cili* OR motility OR motile) AND NOT
                     ].join('\n')
                 };
             } else {
-                const text = await file.text();
+                const text = await measureLoadStage(progressOptions.report, 'Read file text', () => file.text(), {file: file.name});
                 uploadedFileViewerData[file.name] = { text };
                 uploadedAccessoryFiles[file.name] = text;
             }
 
-            aiAppendActionHistory('Human', `Uploaded accessory file`, [
-                `# Uploaded file: ${file.name}`
-            ]);
+            measureLoadStageSync(progressOptions.report, 'Record upload history', () => aiAppendActionHistory('Human', `Uploaded accessory file`, [`# Uploaded file: ${file.name}`], 'Actions', {batch: progressOptions.historyBatch, report: progressOptions.report}), {file: file.name});
 
             processed++;
             const pct = Math.round((processed / targetFiles.length) * 100);
@@ -30744,9 +31316,16 @@ Motility without chemotaxis => (flagell* OR cili* OR motility OR motile) AND NOT
             if (pct >= 99) {
                 setTimeout(() => { if (progressWrapper) progressWrapper.style.display = 'none'; }, 300);
             }
+            } finally {
+                progressOptions.report?.stages.push({ name: 'Read and process accessory file', file: original.name, startMs: fileStart - progressOptions.report.started, durationMs: performance.now() - fileStart });
+            }
         }
+        progressOptions.onStage?.('Building accessory indexes…');
+        await yieldForLoadProgress();
+        const rebuildStart = performance.now();
         if ((expressionLoaded || mutationLoaded) && targetFiles.every(file => /\.(?:expression\.(?:csv|tsv|txt|json)|mutation\.(?:vcf|json))$/i.test(file.name))) updateUploadedListsUI();
-        else rebuildAccessoryDataFromUploads();
+        else rebuildAccessoryDataFromUploads(progressOptions.report);
+        if (progressOptions.report) progressOptions.report.stages.push({ name: 'Build accessory indexes', startMs: rebuildStart - progressOptions.report.started, durationMs: performance.now() - rebuildStart });
         if (expressionLoaded) handleColorModeChange('expression', { actor: 'Human' });
         if (mutationLoaded) handleColorModeChange('mutations', { actor: 'Human' });
         if (progressWrapper) progressWrapper.style.display = 'none';
@@ -30795,12 +31374,14 @@ Motility without chemotaxis => (flagell* OR cili* OR motility OR motile) AND NOT
     window.processInteractionFiles = processInteractionFiles;
     window.processAccessoryFiles = processAccessoryFiles;
 
-    async function processOpenFiles(files) {
+    async function processOpenFiles(files, options = {}) {
+        const report = options.report || beginLoadDiagnostics('files');
         const incomingFiles = Array.from(files || []);
+        report.files = incomingFiles.map(file => ({ name: file.name, sizeBytes: file.size, lastModified: file.lastModified }));
         const snapshot = incomingFiles.find(file => file.name === structuresSessionFileName);
         if (snapshot) {
             try {
-                const data = JSON.parse(await snapshot.text());
+                const data = await measureLoadStage(report, 'Read structures snapshot', async () => JSON.parse(await snapshot.text()));
                 if (data.format === 'StringScape structures dashboard' && data.version === 1) {
                     proteinComplexStructuresSessionRevision++;
                     structuresSessionNeedsResume = true;
@@ -30815,7 +31396,7 @@ Motility without chemotaxis => (flagell* OR cili* OR motility OR motile) AND NOT
             } catch (error) { console.warn('Could not restore structures dashboard', error); }
         }
         const targetFiles = incomingFiles.filter(file => file !== snapshot);
-        if (!targetFiles.length) return;
+        if (!targetFiles.length) { if (!options.deferFinish) finishLoadDiagnostics(report); return; }
         targetFiles.forEach(file => pendingUploadedFileNames.add(stripGzipSuffix(file.name)));
         updateUploadedListsUI();
         const progressWrapper = document.getElementById('openFilesProgress');
@@ -30827,30 +31408,40 @@ Motility without chemotaxis => (flagell* OR cili* OR motility OR motile) AND NOT
         const interactionFiles = targetFiles.filter(file => classifyUploadedFile(file) === 'interaction');
         const accessoryFiles = targetFiles.filter(file => classifyUploadedFile(file) === 'accessory');
         const completedByType = { interaction: 0, accessory: 0 };
+        let indexStageStarted = false;
+        const showIndexStage = () => { indexStageStarted = true; setLoadProgress('Processing files and building indexes…', 85); };
         const updateCombinedProgress = (type, completed) => {
             completedByType[type] = completed;
-            const percentage = Math.round(((completedByType.interaction + completedByType.accessory) / targetFiles.length) * 100);
+            const percentage = Math.round(((completedByType.interaction + completedByType.accessory) / targetFiles.length) * 80);
+            if (!indexStageStarted) setLoadProgress(`Reading and processing files: ${completedByType.interaction + completedByType.accessory} / ${targetFiles.length}`, percentage);
             if (progressWrapper) progressWrapper.classList.remove('is-loading');
-            if (progressBar) progressBar.style.width = `${percentage}%`;
+            if (progressBar && !indexStageStarted) progressBar.style.width = `${percentage}%`;
         };
+        const historyBatch = { dirty: false };
         try {
-            await Promise.all([
+            const outcomes = await Promise.allSettled([
                 interactionFiles.length
-                    ? processInteractionFiles(interactionFiles, { onProgress: completed => updateCombinedProgress('interaction', completed) })
+                    ? processInteractionFiles(interactionFiles, { report, historyBatch, onStage: showIndexStage, onProgress: completed => updateCombinedProgress('interaction', completed) })
                     : Promise.resolve(),
                 accessoryFiles.length
-                    ? processAccessoryFiles(accessoryFiles, { onProgress: completed => updateCombinedProgress('accessory', completed) })
+                    ? processAccessoryFiles(accessoryFiles, { report, historyBatch, onStage: showIndexStage, onProgress: completed => updateCombinedProgress('accessory', completed) })
                     : Promise.resolve()
             ]);
+            const failure = outcomes.find(outcome => outcome.status === 'rejected');
+            if (failure) throw failure.reason;
+        } catch (error) {
+            finishLoadDiagnostics(report, 'failed');
+            throw error;
         } finally {
+            flushUploadHistory(historyBatch, report);
             targetFiles.forEach(file => pendingUploadedFileNames.delete(stripGzipSuffix(file.name)));
             updateUploadedListsUI();
             if (progressWrapper) progressWrapper.classList.remove('is-loading');
-            if (progressBar) progressBar.style.width = '100%';
-            setTimeout(() => {
-                if (progressWrapper) progressWrapper.style.display = 'none';
-                if (progressBar) progressBar.style.width = '0%';
-            }, 300);
+            if (!options.deferFinish) {
+                finishLoadDiagnostics(report);
+                setLoadProgress(report.status === 'failed' ? 'Loading failed' : 'Loading complete', report.status === 'failed' ? 0 : 100);
+                setTimeout(() => { if (loadDiagnostics === report && progressWrapper) progressWrapper.style.display = 'none'; }, 500);
+            }
         }
     }
 
@@ -30966,13 +31557,18 @@ Motility without chemotaxis => (flagell* OR cili* OR motility OR motile) AND NOT
 
         const linkFiles = folderFiles.filter(file => classifyUploadedFile(file) === 'interaction');
 
-        await processOpenFiles(folderFiles);
-
-        try { await applyUploadedSessionFiles(); } catch (e) { console.warn('applyUploadedSessionFiles failed', e); }
+        const report = beginLoadDiagnostics('folder input');
+        await processOpenFiles(folderFiles, { report, deferFinish: true });
+        setLoadProgress('Restoring session…', 96);
+        await yieldForLoadProgress();
+        try { await measureLoadStage(report, 'Restore session', () => applyUploadedSessionFiles()); } catch (e) { report.restoreError = e.message; console.warn('applyUploadedSessionFiles failed', e); }
         openedSessionDirectory=null;
         pickedSessionProteinModels=Array.from(groups,([name,files])=>({name,handle:{async getFileHandle(filename){const file=files.get(filename);if(!file)throw new DOMException('File not found','NotFoundError');return {async getFile(){return file;}};}}})).filter(({name})=>groups.get(name).has('session.json')&&groups.get(name).has('result.json'));
         await Promise.all(pickedSessionProteinModels.map(async model=>{try {const file=groups.get(model.name).get('model-title.json');if(file){const data=JSON.parse(await file.text());model.title=typeof data.title==='string'?data.title:null;}}catch(error){console.warn('Could not read protein model title',error);}}));
-        await refreshSessionProteinModels();
+        await measureLoadStage(report, 'List saved protein models', () => refreshSessionProteinModels());
+        finishLoadDiagnostics(report);
+        setLoadProgress('Loading complete', 100);
+        setTimeout(() => { if (loadDiagnostics === report) document.getElementById('openFilesProgress').style.display = 'none'; }, 500);
 
         if (linkFiles.length === 0) {
             alert('No files with "link" in the filename were found in this folder. Interaction data was not loaded.');
@@ -31811,6 +32407,7 @@ Motility without chemotaxis => (flagell* OR cili* OR motility OR motile) AND NOT
     document.getElementById('subnetworkPhysBtn').onclick = () => togglePhysics(!subnetworkPhysicsEnabled, 'subnetwork-button', 'subnetwork');
     document.getElementById('stopPhysBtn').onclick = (e) => {
         isPhysicsStopped = !isPhysicsStopped;
+        markPhysicsDiagnosticTransition('physics stopped or enabled');
         if (isPhysicsStopped) {
             clearFullNetworkPostBuildCooldown();
             physicsAutoPlayFromPause = false;
@@ -31829,7 +32426,8 @@ Motility without chemotaxis => (flagell* OR cili* OR motility OR motile) AND NOT
             fullNetworkPhysicsEnabled = true;
             subnetworkPhysicsEnabled = true;
             syncActivePhysicsState();
-            if (simulation) simulation.alpha(+document.getElementById('alphaSlider')?.value || 0.5).restart();
+            if (currentViewId === 'base') restartActivePhysics();
+            else if (simulation) simulation.alpha(+document.getElementById('alphaSlider')?.value || 0.5).restart();
             if (activeSubData?.simulation) activeSubData.simulation.alpha(+document.getElementById('alphaSlider')?.value || 0.5).restart();
         }
         updatePhysicsRuntimeLabel();

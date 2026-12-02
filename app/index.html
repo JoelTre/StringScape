@@ -3270,6 +3270,12 @@
             border-color: var(--input-border) !important;
         }
 
+        #mind-map-grow-btn,
+        #mind-map-shrink-btn,
+        #node-info-table-btn {
+            border: none;
+        }
+
         #shortest-path-control {
             position: relative;
             display: flex;
@@ -3784,6 +3790,13 @@
             font-weight: 700;
             letter-spacing: 0.02em;
         }
+        .theme-mode-toggle .theme-mode-option {
+            display: flex;
+            flex: 1;
+            align-items: center;
+            justify-content: center;
+            gap: 6px;
+        }
         .theme-mode-toggle .theme-mode-icon {
             width: 18px;
             height: 18px;
@@ -3792,11 +3805,47 @@
             justify-content: center;
             color: var(--text-color);
         }
-        .theme-mode-toggle .theme-mode-icon svg {
-            width: 18px;
-            height: 18px;
-            display: block;
-            fill: currentColor;
+        .physics-device-toggle {
+            position: relative;
+            display: flex;
+            min-height: 40px;
+            margin: 6px 0;
+            border-radius: 999px;
+            background: var(--surface-color-panel);
+            overflow: hidden;
+        }
+        .physics-device-toggle::before {
+            content: '';
+            position: absolute;
+            inset: 2px auto 2px 2px;
+            width: calc(50% - 2px);
+            border-radius: 999px;
+            background: var(--accent-color);
+            transition: transform 0.25s ease;
+        }
+        .physics-device-toggle:has(#physics-gpu-btn[aria-pressed="true"])::before,
+        .physics-device-toggle:has(#render-gpu-btn[aria-pressed="true"])::before {
+            transform: translateX(100%);
+        }
+        #physics-drop .physics-device-toggle button {
+            position: relative;
+            flex: 1;
+            width: 50%;
+            margin: 0;
+            padding: 8px 0;
+            border: 0;
+            background: transparent;
+            color: var(--text-color);
+            text-align: center;
+            font-size: 12px;
+            font-weight: 700;
+            letter-spacing: 0.02em;
+        }
+        #physics-drop .physics-device-toggle button:disabled {
+            background: transparent !important;
+            color: var(--text-color);
+            opacity: 0.45;
+            cursor: not-allowed;
         }
         .drawFrame-btn { 
             width: 100%;
@@ -5189,7 +5238,8 @@
         #nodeLabelToggle .link-direction-option.active,
         #linkLabelToggle .link-direction-option.active,
         #linkDirectionToggle .link-direction-option.active,
-        #darkModeToggle::before {
+        #darkModeToggle::before,
+        .physics-device-toggle::before {
             background: var(--button-bg-hover);
             color: var(--text-color);
         }
@@ -5530,6 +5580,7 @@
         </div>
 
         <button id="startBtn" class="startBtn" disabled>Build Network</button>
+        <button id="downloadLoadDiagnosticsBtn" type="button" class="btn-secondary" style="width:100%; margin-top:6px;" disabled><i class="fa-solid fa-download" aria-hidden="true"></i> Load diagnostics</button>
         <button id="pauseBtn" style="display:none; background:#3498db">Pause Build</button>
 
         <div id="progress-wrapper" style="display:none">
@@ -5779,18 +5830,8 @@
             </div>
             <button type="button" id="darkModeToggle" class="theme-mode-toggle" data-mode="dark" aria-pressed="true" aria-label="Toggle between dark mode and light mode">
                 <span class="theme-mode-track">
-                    <span class="theme-mode-icon theme-mode-icon-moon" aria-hidden="true">
-                        <svg viewBox="0 0 24 24" aria-hidden="true">
-                            <path d="M21.53 15.92A9 9 0 0 1 8.08 2.47a.75.75 0 0 0-.91-.95A11 11 0 1 0 22.48 16.9a.75.75 0 0 0-.95-.98Z"/>
-                        </svg>
-                    </span>
-                    <span>Dark</span>
-                    <span class="theme-mode-icon theme-mode-icon-sun" aria-hidden="true">
-                        <svg viewBox="0 0 24 24" aria-hidden="true">
-                            <path d="M12 18a6 6 0 1 1 0-12 6 6 0 0 1 0 12Zm0 4a1 1 0 0 1-1-1v-1a1 1 0 1 1 2 0v1a1 1 0 0 1-1 1Zm0-20a1 1 0 0 1 1 1v1a1 1 0 1 1-2 0V3a1 1 0 0 1 1-1Zm10 10a1 1 0 0 1-1 1h-1a1 1 0 1 1 0-2h1a1 1 0 0 1 1 1ZM4 12a1 1 0 0 1-1 1H2a1 1 0 1 1 0-2h1a1 1 0 0 1 1 1Zm15.07 7.07a1 1 0 0 1-1.41 0l-.71-.71a1 1 0 1 1 1.41-1.41l.71.71a1 1 0 0 1 0 1.41Zm-12.02-12a1 1 0 0 1-1.41 0l-.71-.71A1 1 0 0 1 6.34 4.95l.71.71a1 1 0 0 1 0 1.41Zm12.02-1.42a1 1 0 0 1 0 1.42l-.71.7a1 1 0 1 1-1.41-1.41l.71-.71a1 1 0 0 1 1.41 0ZM6.34 19.05a1 1 0 0 1 0 1.41l-.71.71a1 1 0 0 1-1.41-1.41l.71-.71a1 1 0 0 1 1.41 0Z"/>
-                        </svg>
-                    </span>
-                    <span>Light</span>
+                    <span class="theme-mode-option"><span class="theme-mode-icon" aria-hidden="true"><i class="fa-solid fa-moon"></i></span><span>Dark</span></span>
+                    <span class="theme-mode-option"><span class="theme-mode-icon" aria-hidden="true"><i class="fa-solid fa-sun"></i></span><span>Light</span></span>
                 </span>
             </button>
 
@@ -5810,6 +5851,18 @@
             <button id="subnetworkPhysBtn" style="width:100%; margin-bottom:10px; background:var(--button-bg-hover); color:var(--text-color); border:none; padding:8px 10px; border-radius:999px;">Pause Subnetwork Physics</button>
             <button id="stopPhysBtn" style="width:100%; margin-bottom:10px; background:var(--button-bg-hover); color:var(--text-color); border:none; padding:8px 10px; border-radius:999px;">Stop Physics</button>
             <div id="physics-runtime-label" style="font-size:11px; color:#9ad0ff; margin-top:4px; line-height:1.35;">Physics run on local CPU</div>
+            <div class="physics-device-toggle" role="group" aria-label="Physics compute device">
+                <button type="button" id="physics-cpu-btn" aria-pressed="false">CPU</button>
+                <button type="button" id="physics-gpu-btn" aria-pressed="false" disabled>GPU</button>
+            </div>
+            <div id="physics-gpu-status" role="status" style="font-size:11px; line-height:1.35;"></div>
+            <div id="render-runtime-label" style="font-size:11px; color:#9ad0ff; margin-top:6px; line-height:1.35;">Network rendering on local CPU</div>
+            <div class="physics-device-toggle" role="group" aria-label="Network rendering device">
+                <button type="button" id="render-cpu-btn" aria-pressed="true">CPU</button>
+                <button type="button" id="render-gpu-btn" aria-pressed="false" disabled>GPU</button>
+            </div>
+            <div id="render-gpu-status" role="status" style="font-size:11px; line-height:1.35;"></div>
+            <button type="button" id="physics-diagnostics-btn" style="width:100%; margin:6px 0; background:var(--button-bg-hover); color:var(--text-color); border:0; border-radius:999px;"><i class="fa-solid fa-download" aria-hidden="true"></i> Diagnostics</button>
             <label>Energy (alpha) <span id="val-alp" class="slider-val">1</span></label>
             <input type="range" id="alphaSlider" min="0.001" max="1" step="0.001" value="1.0">
 
@@ -6714,7 +6767,8 @@
 <script src="expression-ui.js?v=geo-sample-data"></script>
 <script src="../protein_modeller/batch/transparency.js?v=20261130"></script>
 <script src="cell-landscape.js?v=20261130-dialog-layout"></script>
-<script id="main-script" src="script.js?v=20261130-selection-info-toggle"></script>
+<script src="network-gpu-renderer.js?v=20261202-node-antialiasing-sharp"></script>
+<script id="main-script" src="script.js?v=20261202-default-gpu-rendering"></script>
 <script src="variable-menus.js?v=expression-menu-ellipsis"></script>
 <script type="module" src="remote.js"></script>
 
