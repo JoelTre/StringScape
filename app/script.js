@@ -1,3 +1,17 @@
+// Restore the preference before initializing the rest of the app.
+(() => {
+    const toggle = document.getElementById('developer-mode-toggle');
+    if (!toggle) return;
+    const key = 'stringscape-developer-mode';
+    try { toggle.checked = localStorage.getItem(key) === 'true'; } catch (error) { /* Storage may be unavailable. */ }
+    const apply = () => document.body.classList.toggle('developer-mode', toggle.checked);
+    apply();
+    toggle.addEventListener('change', () => {
+        apply();
+        try { localStorage.setItem(key, String(toggle.checked)); } catch (error) { /* Keep the preference for this session. */ }
+    });
+})();
+
 // Keep dropdown labels text-safe while using the shared Font Awesome icon.
 function setChevronLabel(element, label) {
     const up = label.endsWith('|up');
@@ -829,6 +843,7 @@ function drawChevronCanvasLabel(context, label, x, y) {
         - ss.select_links(link_ids, mode='replace', animate=False) -> Selects links by undirected endpoint key.
         - ss.invert_selection(animate=False) -> Returns {"status", "selected_node_ids", "selected_count", "message"}
         - ss.deselect_all() -> Returns {"status": "success", "selected_count": 0, "selected_node_ids": []}
+        - ss.select_local_network_cluster(label, animate=False) -> Selects all nodes belonging to the exact STRING local network cluster label. Returns status, label, selected_node_ids and selected_count.
         - ss.select_neighbors(node_id, depth=1, animate=False) -> Returns {"status", "node_id", "depth", "neighbor_node_ids", "selected_node_ids", "message"}
         - ss.expand_to_connected() -> Returns {"status", "previous_count", "selected_count", "selected_node_ids", "message"}
         - ss.get_selected_nodes() -> Returns {"status": "success", "selected_count", "selected_node_ids"}
@@ -1715,12 +1730,13 @@ function drawChevronCanvasLabel(context, label, x, y) {
     let aiPythonCopyFeedbackTimer = null;
     let aiPythonOutputCopyFeedbackTimer = null;
     const aiChatManualTitleIds = new Set();
-    const AI_ACTION_HISTORY_STORAGE_KEY = 'stringscape.actionHistoryScript';
+    const AI_ACTION_HISTORY_FILE_NAME = 'Action_History.txt';
     const AI_ACTION_HISTORY_FILTER_STORAGE_KEY = 'stringscape.actionHistoryFilters';
-    const AI_ACTION_HISTORY_HEADER = '# This is a record of all actions performed in StringScape.';
+    const AI_ACTION_HISTORY_HEADER = '# This is a record of all actions performed in this StringScape session.';
     const AI_ACTION_HISTORY_DEFAULT_FILTERS = { actions: true, toolResponses: true, chat: true, thoughts: false };
     let aiActionHistoryLines = [];
     let aiActionHistoryFilters = { ...AI_ACTION_HISTORY_DEFAULT_FILTERS };
+    let aiActionHistoryView = 'list';
     let aiActionHistorySearch = '';
     let aiActionHistoryMatchIndex = -1;
     let aiPythonActionRecordingEnabled = false;
@@ -1797,7 +1813,6 @@ function drawChevronCanvasLabel(context, label, x, y) {
             while (end < aiActionHistoryLines.length && aiActionHistoryLines[end] !== '') end++;
             const block = aiActionHistoryLines.splice(start, end - start);
             while (aiActionHistoryLines.length > 1 && aiActionHistoryLines[aiActionHistoryLines.length - 1] === '') aiActionHistoryLines.pop();
-            aiPersistActionHistory();
             aiRenderActionHistoryPanel();
             return block;
         }
@@ -1808,7 +1823,6 @@ function drawChevronCanvasLabel(context, label, x, y) {
         if (!Array.isArray(block) || !block.length) return;
         if (aiActionHistoryLines.length) aiActionHistoryLines.push('');
         aiActionHistoryLines.push(...block);
-        aiPersistActionHistory();
         aiRenderActionHistoryPanel();
     }
 
@@ -2013,21 +2027,13 @@ function drawChevronCanvasLabel(context, label, x, y) {
         if (element && undoTrackedButtonIds.has(element.id)) undoCommitDirect();
     });
 
-    function aiLoadActionHistory() {
-        try {
-            const raw = localStorage.getItem(AI_ACTION_HISTORY_STORAGE_KEY);
-            if (!raw) {
-                aiActionHistoryLines = [AI_ACTION_HISTORY_HEADER];
-                return;
-            }
-            const parsed = JSON.parse(raw);
-            aiActionHistoryLines = Array.isArray(parsed) ? parsed.map(line => String(line)) : [];
-            if (!aiActionHistoryLines.includes(AI_ACTION_HISTORY_HEADER)) {
-                aiActionHistoryLines.unshift(AI_ACTION_HISTORY_HEADER, '');
-            }
-        } catch {
-            aiActionHistoryLines = [AI_ACTION_HISTORY_HEADER];
-        }
+    async function aiLoadSessionActionHistory(files) {
+        const file = files.find(item => item.name === AI_ACTION_HISTORY_FILE_NAME);
+        const text = file ? await file.text() : '';
+        const lines = text.replace(/\r\n?/g, '\n').split('\n');
+        while (lines.length && !lines[lines.length - 1]) lines.pop();
+        aiActionHistoryLines = lines.length ? lines : [AI_ACTION_HISTORY_HEADER];
+        aiRenderActionHistoryPanel();
     }
 
     function aiLoadActionHistoryFilters() {
@@ -2041,13 +2047,6 @@ function drawChevronCanvasLabel(context, label, x, y) {
 
     function aiPersistActionHistoryFilters() {
         try { localStorage.setItem(AI_ACTION_HISTORY_FILTER_STORAGE_KEY, JSON.stringify(aiActionHistoryFilters)); } catch {}
-    }
-
-    function aiPersistActionHistory() {
-        try {
-            localStorage.setItem(AI_ACTION_HISTORY_STORAGE_KEY, JSON.stringify(aiActionHistoryLines));
-        } catch {
-        }
     }
 
     function aiFormatPythonString(value) {
@@ -2135,13 +2134,39 @@ function drawChevronCanvasLabel(context, label, x, y) {
         const previousScrollTop = scrollContainer.scrollTop;
         const wasAtBottom = scrollContainer.scrollHeight - scrollContainer.clientHeight - previousScrollTop <= 2;
         const text = aiGetActionHistoryText();
-        if (!text.trim()) {
-            aiRenderPythonSyntaxIntoElement(script, text, 'No actions recorded yet.');
-        } else {
-            script.innerHTML = aiHighlightActionHistoryText(text);
+        const list = document.getElementById('ai-action-history-list');
+        script.hidden = aiActionHistoryView !== 'script';
+        if (list) list.hidden = aiActionHistoryView !== 'list';
+        document.getElementById('ai-action-history-list-view')?.setAttribute('aria-pressed', String(aiActionHistoryView === 'list'));
+        document.getElementById('ai-action-history-script-view')?.setAttribute('aria-pressed', String(aiActionHistoryView === 'script'));
+        if (aiActionHistoryView === 'script') {
+            if (!text.trim()) aiRenderPythonSyntaxIntoElement(script, text, 'No actions recorded yet.');
+            else script.innerHTML = aiHighlightActionHistoryText(text);
+        } else if (list) {
+            const entries = text.split(/\n\s*\n/).map(block => {
+                const lines = block.split('\n');
+                const index = lines.findIndex(line => /^# \[[^\]]+\] /.test(line));
+                if (index < 0) return '';
+                const match = lines[index].match(/^# \[([^\]]+)\] ([^:]+):\s*(.*)$/);
+                if (!match) return '';
+                const category = match[1];
+                const actor = match[2].trim();
+                const actorClass = actor.toLowerCase() === 'human' ? 'human' : actor.toLowerCase() === 'ai' ? 'ai' : 'other';
+                const details = ['Tool call responses', 'Chat messages'].includes(category) ? '' : lines.slice(index + 1).filter(line => /^#(?: |$)/.test(line)).map(line => line.replace(/^# ?/, '')).join('\n');
+                return `<li data-actor="${actorClass}"><span class="ai-history-actor">${aiHighlightHistoryListText(actor)}</span>: ${aiHighlightHistoryListText(match[3])}${details ? `<div class="ai-history-detail">${aiHighlightHistoryListText(details)}</div>` : ''}</li>`;
+            }).filter(Boolean);
+            list.innerHTML = entries.length ? entries.join('') : '<li class="ai-script-empty-state">No actions recorded yet.</li>';
         }
         aiUpdateActionHistorySearchNavigation();
         scrollContainer.scrollTop = wasAtBottom ? scrollContainer.scrollHeight : previousScrollTop;
+    }
+
+    function aiHighlightHistoryListText(text) {
+        const escaped = aiEscapeHtml(text);
+        const query = String(aiActionHistorySearch || '').trim();
+        if (!query) return escaped;
+        const pattern = aiEscapeHtml(query).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        return escaped.replace(new RegExp(pattern, 'gi'), match => `<mark class="ai-history-search-match">${match}</mark>`);
     }
 
     function aiHighlightActionHistoryText(text) {
@@ -2157,7 +2182,7 @@ function drawChevronCanvasLabel(context, label, x, y) {
     }
 
     function aiUpdateActionHistorySearchNavigation() {
-        const script = document.getElementById('ai-action-history-script');
+        const script = document.getElementById(aiActionHistoryView === 'list' ? 'ai-action-history-list' : 'ai-action-history-script');
         const count = document.getElementById('ai-action-history-search-count');
         const matches = script ? Array.from(script.querySelectorAll('.ai-history-search-match')) : [];
         if (!matches.length) {
@@ -2171,7 +2196,7 @@ function drawChevronCanvasLabel(context, label, x, y) {
     }
 
     function aiMoveActionHistoryMatch(step) {
-        const script = document.getElementById('ai-action-history-script');
+        const script = document.getElementById(aiActionHistoryView === 'list' ? 'ai-action-history-list' : 'ai-action-history-script');
         const matches = script ? Array.from(script.querySelectorAll('.ai-history-search-match')) : [];
         if (!matches.length) return;
         aiActionHistoryMatchIndex = (aiActionHistoryMatchIndex + step + matches.length) % matches.length;
@@ -2288,7 +2313,6 @@ function drawChevronCanvasLabel(context, label, x, y) {
 
     function aiClearActionHistory() {
         aiActionHistoryLines = [AI_ACTION_HISTORY_HEADER];
-        aiPersistActionHistory();
         aiRenderActionHistoryPanel();
         aiCloseHistoryMenu();
     }
@@ -2362,7 +2386,6 @@ function drawChevronCanvasLabel(context, label, x, y) {
         const report = options.report;
         if (options.batch) options.batch.dirty = true;
         else {
-            measureLoadStageSync(report, 'Persist action history', () => aiPersistActionHistory());
             measureLoadStageSync(report, 'Render action history', () => aiRenderActionHistoryPanel());
         }
         measureLoadStageSync(report, 'Commit history undo', () => undoCommitActionHistory());
@@ -2374,7 +2397,6 @@ function drawChevronCanvasLabel(context, label, x, y) {
     function flushUploadHistory(batch, report) {
         if (!batch?.dirty) return;
         batch.dirty = false;
-        measureLoadStageSync(report, 'Persist action history', () => aiPersistActionHistory());
         measureLoadStageSync(report, 'Render action history', () => aiRenderActionHistoryPanel());
     }
 
@@ -2398,7 +2420,6 @@ function drawChevronCanvasLabel(context, label, x, y) {
         if (!aiActionHistoryLines.length) aiActionHistoryLines.push(AI_ACTION_HISTORY_HEADER);
         aiAppendHistoryDateIfNeeded();
         aiActionHistoryLines.push(`# [Chat messages] ${actor}: ${actor === 'Human' ? 'messaged AI' : 'messaged human'} (${aiGetHistoryTime()})`, ...messageLines);
-        aiPersistActionHistory();
         aiRenderActionHistoryPanel();
     }
 
@@ -2503,6 +2524,12 @@ function drawChevronCanvasLabel(context, label, x, y) {
     function aiRecordCreateCollectionHistory(name, actor = 'Human') {
         aiAppendActionHistory(actor, 'Created a collection', [
             `ss.create_collection(${aiFormatPythonSingleQuotedString(name)})`
+        ]);
+    }
+
+    function aiRecordRenameCollectionHistory(name, newName, actor = 'Human') {
+        aiAppendActionHistory(actor, `Renamed collection ${name} to ${newName}`, [
+            `ss.rename_collection(${aiFormatPythonSingleQuotedString(name)}, ${aiFormatPythonSingleQuotedString(newName)})`
         ]);
     }
 
@@ -2709,7 +2736,7 @@ function drawChevronCanvasLabel(context, label, x, y) {
         ]);
     }
 
-    aiLoadActionHistory();
+    aiActionHistoryLines = [AI_ACTION_HISTORY_HEADER];
     aiLoadActionHistoryFilters();
 
     function aiAskAboutActionHistory() {
@@ -4906,6 +4933,15 @@ function drawChevronCanvasLabel(context, label, x, y) {
                         ...(emptyIntersection ? { message: 'No requested nodes were in the previous selection. Intersect keeps only nodes already selected; use replace to select these nodes directly.' } : {})
                     });
                 }
+                if (method === 'select_local_network_cluster') {
+                    const label = String(args.label ?? '').trim();
+                    if (!label) return result('warning', { message: 'A cluster label is required.' });
+                    const members = getLocalNetworkClusterMembers(label);
+                    if (!members.length) return result('warning', { label, message: 'No nodes found for this local network cluster.', selected_node_ids: selected(), selected_count: selected().length });
+                    selectLocalNetworkCluster(label, members, 'AI');
+                    queueDraw(animate);
+                    return result('success', { label, selected_node_ids: selected(), selected_count: selected().length });
+                }
                 if (method === 'set_selection_target') {
                     const target = normal(args.target || args.mode || '');
                     if (!['nodes', 'links'].includes(target)) return result('warning', { target, message: 'target must be nodes or links.' });
@@ -5380,6 +5416,7 @@ function drawChevronCanvasLabel(context, label, x, y) {
                     renameCategoryLegendItemState('collection', name, newName);
                     collections.delete(name);
                     if (currentViewId === `coll_${name}`) currentViewId = `coll_${newName}`;
+                    aiRecordRenameCollectionHistory(name, newName, 'AI');
                     updateViewMenu(); refreshLegendIfCollectionMode(); queueDraw(animate);
                     return result('success', { collection: newName, previous_collection: name, renamed: true });
                 }
@@ -6600,6 +6637,7 @@ class _StringScapeAPI:
     def set_selection_target(self, target, animate=False): return self._call('set_selection_target', target=target, animate=animate)
     def select_links(self, link_ids, mode='replace', animate=False): return self._call('select_links', link_ids=[link_ids] if isinstance(link_ids, str) else list(link_ids), mode=mode, animate=animate)
     def invert_selection(self, animate=False): return self._call('invert_selection', animate=animate)
+    def select_local_network_cluster(self, label, animate=False): return self._call('select_local_network_cluster', label=label, animate=animate)
     def select_neighbors(self, node_id, depth=1, animate=False): return self._call('select_neighbors', node_id=node_id, depth=depth, animate=animate)
     def set_node_variable(self, name, values):
         if not isinstance(values, dict):
@@ -10444,6 +10482,11 @@ self.onmessage = async (event) => {
         if (pdbState.combined) return pdbState.combined;
         const remaining = new Set(pdbState.complexPdbIds);
         const records = getProteinEnrichmentRecords();
+        const recordsByNode = new Map();
+        records.forEach(record => {
+            if (!recordsByNode.has(record.nodeId)) recordsByNode.set(record.nodeId, []);
+            recordsByNode.get(record.nodeId).push(record);
+        });
         const groups = [];
         while (remaining.size) {
             const queue = [remaining.values().next().value];
@@ -10461,7 +10504,15 @@ self.onmessage = async (event) => {
                 }
             }
             pdbIds.sort();
-            const enrichment = getCommonProteinEnrichment(Array.from(members), records).all;
+            const memberRecords = [];
+            const memberSources = new Set();
+            members.forEach(id => (nodeMap.get(id)?._speciesIds || [id]).forEach(sourceId => {
+                if (!memberSources.has(sourceId)) {
+                    memberSources.add(sourceId);
+                    for (const record of recordsByNode.get(sourceId) || []) memberRecords.push(record);
+                }
+            }));
+            const enrichment = getCommonProteinEnrichment(Array.from(members), memberRecords).all;
             const byAbundance = (a, b) => b.proteins.size - a.proteins.size || a.description.localeCompare(b.description);
             const eligible = enrichment
                 .filter(row => row.category.toLowerCase() === 'cellular component (gene ontology)' &&
@@ -10946,6 +10997,20 @@ self.onmessage = async (event) => {
             placed.push({ ...category, x, y, size, box });
         });
         return placed;
+    }
+
+    function getLocalNetworkClusterMembers(label) {
+        const sources = Object.values(accessoryVariableValues)
+            .map(values => values['Specific Local Network Cluster (STRING)']).filter(Boolean);
+        return nodes.filter(node => sources.some(values =>
+            String(values.get(node.id) || '').split('; ').some(term => term.trim() === label)));
+    }
+
+    function selectLocalNetworkCluster(label, members, actor) {
+        selectNodes(members, false, `Network label: ${label}`, null, false, { undoOnly: true });
+        aiAppendActionHistory(actor, `Selected local network cluster: ${label}`, [
+            `ss.select_local_network_cluster(${aiFormatPythonSingleQuotedString(label)})`
+        ]);
     }
 
     function drawNetworkLabels(renderCtx, targetNodes) {
@@ -12918,43 +12983,54 @@ fn computeMain(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     // Returns the most-specific (furthest-right) mind-map node label that the given protein is associated with.
-    function getBiologicalProcessKey(nodeId) {
-        // Find the proteins->cluster accessory file (clusters.proteins)
+    let biologicalProcessCache = null;
+    let biologicalProcessPending = null;
+
+    function biologicalProcessInputs() {
+        const candidates = getMindMapSourceFiles();
+        const source = candidates.includes(mindMapSourceFile) ? mindMapSourceFile : candidates[0];
         const proteinsFile = Object.keys(accessoryDataFiles || {}).find(f => /^\d+\.clusters\.proteins\.v[\d.]+\.txt$/i.test(f));
-        const proteinsRows = proteinsFile ? (accessoryDataFiles[proteinsFile].rows || []) : [];
-        const proteinsHeaders = proteinsFile ? (accessoryDataFiles[proteinsFile].headers || []) : [];
-        const clusterHeader = proteinsHeaders.find(h => /cluster/i.test(h) && /id/i.test(h)) || proteinsHeaders.find(h => /cluster/i.test(h)) || 'cluster_id';
-        const proteinHeader = proteinsHeaders.find(h => /protein/i.test(h)) || 'protein_id';
+        return { source, relations: accessoryDataFiles[source], info: accessoryDataFiles[mindMapInfoFile],
+            proteins: accessoryDataFiles[proteinsFile], infoFile: mindMapInfoFile, label: mindMapLabelField,
+            collapsed: JSON.stringify([...mindMapCollapsedNodes].sort()) };
+    }
 
-        // Build mapping protein -> cluster ids
-        const proteinToClusters = new Map();
-        proteinsRows.forEach(r => {
-            const cid = String(r[clusterHeader] || '').trim();
-            const pid = String(r[proteinHeader] || '').trim();
-            if (!cid || !pid) return;
-            if (!proteinToClusters.has(pid)) proteinToClusters.set(pid, new Set());
-            proteinToClusters.get(pid).add(cid);
+    function sameBiologicalProcessInputs(a, b) {
+        return !!a && !!b && a.source === b.source && a.relations === b.relations && a.info === b.info &&
+            a.proteins === b.proteins && a.infoFile === b.infoFile && a.label === b.label && a.collapsed === b.collapsed;
+    }
+
+    function ensureBiologicalProcessLookup() {
+        const input = biologicalProcessInputs();
+        if (sameBiologicalProcessInputs(input, biologicalProcessCache?.input)) return Promise.resolve(biologicalProcessCache.lookup);
+        if (sameBiologicalProcessInputs(input, biologicalProcessPending?.input)) return biologicalProcessPending.promise;
+        const { parentHeader, childHeader } = getMindMapRelationHeaders(input.source);
+        const headers = input.proteins?.headers || [];
+        const clusterHeader = headers.find(h => /cluster/i.test(h) && /id/i.test(h)) || headers.find(h => /cluster/i.test(h)) || 'cluster_id';
+        const proteinHeader = headers.find(h => /protein/i.test(h)) || 'protein_id';
+        const promise = new Promise((resolve, reject) => {
+            let worker;
+            try { worker = new Worker('biological-process-worker.js'); }
+            catch (error) { reject(error); return; }
+            worker.onmessage = event => {
+                worker.terminate();
+                if (event.data.error) { reject(new Error(event.data.error)); return; }
+                const lookup = new Map(event.data.entries);
+                if (sameBiologicalProcessInputs(input, biologicalProcessInputs())) biologicalProcessCache = { input, lookup };
+                resolve(lookup);
+            };
+            worker.onerror = event => { worker.terminate(); reject(new Error(event.message || 'Biological process worker failed')); };
+            worker.postMessage({ relations: input.relations?.rows || [], parentHeader, childHeader,
+                infoRows: input.info?.rows || [], infoHeaders: input.info?.headers || [], labelField: input.label,
+                collapsed: JSON.parse(input.collapsed), proteinRows: input.proteins?.rows || [], proteinHeader, clusterHeader });
         });
+        biologicalProcessPending = { input, promise };
+        promise.finally(() => { if (biologicalProcessPending?.promise === promise) biologicalProcessPending = null; }).catch(() => {});
+        return promise;
+    }
 
-        const layout = buildMindMapLayout();
-        if (!layout || !layout.nodes || !layout.nodes.size) return 'Unknown';
-
-        const clusters = proteinToClusters.get(nodeId) || new Set();
-        if (!clusters.size) return 'Unknown';
-
-        // Find the node among the clusters with the largest x coordinate (furthest right)
-        let bestNode = null;
-        let bestX = -Infinity;
-        clusters.forEach(cid => {
-            const n = layout.nodes.get(cid);
-            if (!n) return;
-            if ((n.x || 0) > bestX) {
-                bestX = n.x || 0;
-                bestNode = n;
-            }
-        });
-
-        return bestNode ? String(bestNode.label || bestNode.id) : 'Unknown';
+    function getBiologicalProcessKey(nodeId) {
+        return biologicalProcessCache?.lookup.get(nodeId) || 'Unknown';
     }
 
     function ensureScatterEigenCentrality(force = false) {
@@ -15429,7 +15505,7 @@ fn computeMain(@builtin(global_invocation_id) gid: vec3<u32>) {
             changedSettings: document.getElementById('downloadSessionChangedSettings')?.checked ?? true,
             pythonVariables: document.getElementById('downloadSessionPythonVariables')?.checked ?? true
         };
-        const files = [];
+        const files = [[AI_ACTION_HISTORY_FILE_NAME, aiActionHistoryLines.join('\n') + '\n', 'text/plain;charset=utf-8;']];
         if (choices.uploadedFiles) {
             Object.entries(uploadedInteractionFiles || {}).forEach(([name, text]) => files.push([name, text, 'text/plain;charset=utf-8;']));
             Object.entries(uploadedAccessoryFiles || {}).filter(([name]) => !isPythonVariablesSessionFile(name) && name !== structuresSessionFileName).forEach(([name, text]) => files.push([name, window.StringScapeGenome?.file(name) || text, window.StringScapeGenome?.has(name) ? 'application/octet-stream' : 'text/plain;charset=utf-8;']));
@@ -15885,6 +15961,7 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
             setLoadProgress('Restoring session…', 96);
             await yieldForLoadProgress();
             await measureLoadStage(report, 'Restore session', () => applyUploadedSessionFiles());
+            await aiLoadSessionActionHistory(files);
             openedSessionDirectory = session.handle;
             document.querySelectorAll('.protein-complex-homology-host iframe').forEach(frame=>{frame.savedProteinModelGeneration=frame.contentWindow?.getComplexAiState?.().generation;});
             activeSessionFolderName = session.name;
@@ -19596,9 +19673,16 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
                 button.addEventListener('blur', clear);
                 button.addEventListener('click', event => {
                     proteinMentionHoverIds.clear();
-                    const ids = new Set(hit.ids);
+                    const resolveNode = id => nodeMap.get(id) || mergedNetworkState.nodeById.get(id) || nodes.find(n => n.id === id);
+                    const mentionedNodes = hit.ids.map(resolveNode).filter(Boolean);
+                    const ids = new Set(mentionedNodes.map(node => node.id));
                     if (event?.shiftKey) getEffectiveSelectedNodesSet().forEach(id => ids.add(id));
-                    selectNodes([...ids].map(id => nodeMap.get(id) || mergedNetworkState.nodeById.get(id) || nodes.find(n => n.id === id)).filter(Boolean), false, 'Protein mention', null, true);
+                    const targets = [...ids].map(resolveNode).filter(Boolean);
+                    selectNodes(targets, false, 'Protein mention', null, true, {
+                        actor: 'Human',
+                        nodeIds: mentionedNodes.map(node => node.id),
+                        mode: event?.shiftKey ? 'add' : 'replace'
+                    });
                     if (!event?.shiftKey) toggleProteinZoomHotkey();
                 });
                 fragment.append(button);
@@ -21117,6 +21201,7 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
 
         if (selectionTargetMode === 'links') {
             const selectedLinkCount = selectedLinks.size;
+            document.getElementById('selection-group-control').style.display = 'none';
             if (infoControls) infoControls.style.display = selectedLinkCount ? 'flex' : 'none';
             const growBtn = document.getElementById('mind-map-grow-btn');
             const shrinkBtn = document.getElementById('mind-map-shrink-btn');
@@ -21142,6 +21227,7 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
             const selectedPointIds = Array.from(getActiveEmbeddingSelectionSet());
             const mappedSelectedIds = Array.from(getEffectiveSelectedNodesSet());
             const hasMappedSelection = mappedSelectedIds.length > 0;
+            document.getElementById('selection-group-control').style.display = hasMappedSelection ? '' : 'none';
             if (infoControls) infoControls.style.display = hasMappedSelection ? 'flex' : 'none';
             if (nodeInfoBtn) nodeInfoBtn.style.display = hasMappedSelection ? 'inline-flex' : 'none';
             if (!hasMappedSelection) d3.select("#coll-add-btn-container").html("");
@@ -21169,6 +21255,7 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
 
         const selectedIds = Array.from(getEffectiveSelectedNodesSet());
         const hasSelection = selectedIds.length > 0;
+        document.getElementById('selection-group-control').style.display = hasSelection ? '' : 'none';
         const hasSearchSummary = !!searchSummary && (searchSummary.mode === 'boolean' || (Array.isArray(searchSummary.terms) && searchSummary.terms.length > 0));
 
         if (infoControls) infoControls.style.display = hasSelection ? 'flex' : 'none';
@@ -24050,6 +24137,25 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
         if (splitViewOpen && secondaryViewId === 'Protein Complex Structures') renderProteinComplexStructuresView('secondary');
     }
 
+    function constrainViewMenuHeight(box) {
+        const menu = box?.querySelector('#view-options');
+        if (!menu) return;
+        // The menu sits 7px above the selector; leave a small viewport margin.
+        menu.style.setProperty('--view-menu-available-height', `${Math.max(0, box.getBoundingClientRect().top - 17)}px`);
+    }
+
+    document.addEventListener('pointerover', event => {
+        const box = event.target.closest?.('#view-selector-box');
+        if (box) constrainViewMenuHeight(box);
+    });
+    document.addEventListener('click', event => {
+        const box = event.target.closest?.('#view-selector-box');
+        if (box) constrainViewMenuHeight(box);
+    }, true);
+    window.addEventListener('resize', () => {
+        document.querySelectorAll('#view-selector-box').forEach(constrainViewMenuHeight);
+    });
+
     function updateViewMenu() {
         console.log("function updateViewMenu()");
         const container = d3.select("#view-options").html("");
@@ -24090,7 +24196,8 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
                     renameCategoryLegendItemState('collection', isRenamingColl, newName);
                     collections.delete(isRenamingColl);
                     if (currentViewId === `coll_${isRenamingColl}`) currentViewId = `coll_${newName}`;
-                    
+                    aiRecordRenameCollectionHistory(isRenamingColl, newName, 'Human');
+
                     refreshLegendIfCollectionMode();
                     isRenamingColl = null;
                     box.classed('form-mode', false); // Leave Form Mode
@@ -24265,6 +24372,7 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
             });
         });
         host.appendChild(box);
+        constrainViewMenuHeight(box);
         applySplitDividerPosition();
         ensureSecondaryGraphControls();
         updateSecondaryViewControls();
@@ -26002,11 +26110,7 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
         const clickedNetworkLabel = (networkLabelHitRegions.get(currentViewId) || []).find(({ box }) =>
             labelX >= box.left && labelX <= box.right && labelY >= box.top && labelY <= box.bottom);
         if (clickedNetworkLabel) {
-            const sources = Object.values(accessoryVariableValues)
-                .map(values => values['Specific Local Network Cluster (STRING)']).filter(Boolean);
-            const members = nodes.filter(node => sources.some(values =>
-                String(values.get(node.id) || '').split('; ').some(term => term.trim() === clickedNetworkLabel.text)));
-            selectNodes(members, false, `Network label: ${clickedNetworkLabel.text}`);
+            selectLocalNetworkCluster(clickedNetworkLabel.text, getLocalNetworkClusterMembers(clickedNetworkLabel.text), 'Human');
             toggleProteinZoomHotkey();
             draw();
             return;
@@ -28198,7 +28302,6 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
         if (document.getElementById('colorMode').value === 'layer') updateLegend('layer', null, null, null);
         updateViewMenu();
         updateVennControls();
-        updateVennControls();
     }
 
     // This function implements a breadth-first search to find the shortest path between two nodes in the graph, considering only edges that meet the current score threshold and exist in the node map. It returns an array of node IDs representing the path from id1 to id2, or an empty array if no path is found. The function is used as part of the shortest path visualization and analysis features in the application.
@@ -28498,6 +28601,42 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
         menu.classList.add('open-above');
         menu.classList.add('open');
         setTimeout(() => document.addEventListener('click', closeShortestPathMenuOnClickOutside), 50);
+    }
+
+    async function selectProteinsInSameGroups(group) {
+        const selected = getEffectiveSelectedNodesSet();
+        if (!selected.size || selectionTargetMode !== 'nodes') return;
+        const variable = {
+            name: 'Same protein name start',
+            association: 'Associations from annotations',
+            cluster: 'Specific Local Network Cluster (STRING)',
+            activity: 'Activity'
+        }[group];
+        const config = variable && variableConfigs.find(cfg => cfg.variable === variable &&
+            (group === 'name' || group === 'association' ? cfg.fileName === annotationMentionFile :
+                accessoryVariableValues[cfg.fileName]?.[variable] instanceof Map));
+        const values = config && accessoryVariableValues[config.fileName]?.[variable];
+        let processes = null;
+        if (group === 'process') {
+            do { processes = await ensureBiologicalProcessLookup(); }
+            while (!sameBiologicalProcessInputs(biologicalProcessInputs(), biologicalProcessCache?.input));
+        }
+        const memberships = node => {
+            const raw = group === 'complex' ? getCombinedPdbGroup(node.id) :
+                group === 'process' ? processes.get(node.id) : values?.get(node.id);
+            return String(raw ?? '').split('; ').map(value => value.trim())
+                .filter(value => value && !['n/a', 'unknown', 'no complex'].includes(value.toLowerCase()));
+        };
+        const activeNodes = currentViewId === 'base' ? nodes : (activeSubData?.nodes || nodes);
+        const selectedGroups = new Set(activeNodes.filter(node => selected.has(node.id)).flatMap(memberships));
+        if (!selectedGroups.size) return;
+        const matches = [];
+        for (let i = 0; i < activeNodes.length; i++) {
+            const node = activeNodes[i];
+            if (selected.has(node.id) || memberships(node).some(value => selectedGroups.has(value))) matches.push(node);
+            if (i && i % 1000 === 0) await new Promise(resolve => setTimeout(resolve, 0));
+        }
+        selectNodes(matches, false, 'Same protein groups');
     }
 
     function closeShortestPathMenuOnClickOutside(e) {
@@ -28830,6 +28969,14 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
     function updateSizesAndColors() {
         console.log("function updateSizesAndColors()");
         const mode = document.getElementById('colorMode').value, monoCol = document.getElementById('nodeMonoColor').value;
+        if ((mode === 'biological_process' || document.getElementById('nodeBorderColorMode')?.value === 'biological_process') &&
+            !sameBiologicalProcessInputs(biologicalProcessInputs(), biologicalProcessCache?.input)) {
+            ensureBiologicalProcessLookup().then(() => {
+                if (document.getElementById('colorMode').value === 'biological_process' ||
+                    document.getElementById('nodeBorderColorMode')?.value === 'biological_process') updateSizesAndColors();
+            }).catch(error => console.error('Could not calculate biological processes:', error));
+            return;
+        }
         if (mode === 'expression') window.StringScapeExpression?.prepare();
         if (mode === 'mutations') window.StringScapeMutations?.prepare();
         const sizeByKey = document.getElementById('nodeSizeVariable')?.value || 'none';
@@ -31395,7 +31542,7 @@ Motility without chemotaxis => (flagell* OR cili* OR motility OR motile) AND NOT
                 }
             } catch (error) { console.warn('Could not restore structures dashboard', error); }
         }
-        const targetFiles = incomingFiles.filter(file => file !== snapshot);
+        const targetFiles = incomingFiles.filter(file => file !== snapshot && file.name !== AI_ACTION_HISTORY_FILE_NAME);
         if (!targetFiles.length) { if (!options.deferFinish) finishLoadDiagnostics(report); return; }
         targetFiles.forEach(file => pendingUploadedFileNames.add(stripGzipSuffix(file.name)));
         updateUploadedListsUI();
@@ -31562,6 +31709,7 @@ Motility without chemotaxis => (flagell* OR cili* OR motility OR motile) AND NOT
         setLoadProgress('Restoring session…', 96);
         await yieldForLoadProgress();
         try { await measureLoadStage(report, 'Restore session', () => applyUploadedSessionFiles()); } catch (e) { report.restoreError = e.message; console.warn('applyUploadedSessionFiles failed', e); }
+        await aiLoadSessionActionHistory(folderFiles);
         openedSessionDirectory=null;
         pickedSessionProteinModels=Array.from(groups,([name,files])=>({name,handle:{async getFileHandle(filename){const file=files.get(filename);if(!file)throw new DOMException('File not found','NotFoundError');return {async getFile(){return file;}};}}})).filter(({name})=>groups.get(name).has('session.json')&&groups.get(name).has('result.json'));
         await Promise.all(pickedSessionProteinModels.map(async model=>{try {const file=groups.get(model.name).get('model-title.json');if(file){const data=JSON.parse(await file.text());model.title=typeof data.title==='string'?data.title:null;}}catch(error){console.warn('Could not read protein model title',error);}}));
@@ -31899,11 +32047,7 @@ Motility without chemotaxis => (flagell* OR cili* OR motility OR motile) AND NOT
         const label = (secondaryInteractionState.networkLabels || []).find(({ box }) =>
             labelX >= box.left && labelX <= box.right && labelY >= box.top && labelY <= box.bottom);
         if (label) {
-            const sources = Object.values(accessoryVariableValues)
-                .map(values => values['Specific Local Network Cluster (STRING)']).filter(Boolean);
-            const members = nodes.filter(node => sources.some(values =>
-                String(values.get(node.id) || '').split('; ').some(term => term.trim() === label.text)));
-            selectNodes(members, false, `Network label: ${label.text}`);
+            selectLocalNetworkCluster(label.text, getLocalNetworkClusterMembers(label.text), 'Human');
             secondaryProteinZoomPreviousTransform = null;
             toggleSecondaryProteinZoomHotkey();
             draw();
@@ -32600,6 +32744,13 @@ Motility without chemotaxis => (flagell* OR cili* OR motility OR motile) AND NOT
         bindClick(document.getElementById('ai-clear-history-menu-btn'), () => aiClearActionHistory());
         bindClick(document.getElementById('ai-copy-history-menu-btn'), () => aiCopyActionHistory());
         bindClick(document.getElementById('ai-download-history-menu-btn'), () => aiDownloadActionHistory());
+        for (const view of ['list', 'script']) {
+            bindClick(document.getElementById(`ai-action-history-${view}-view`), () => {
+                aiActionHistoryView = view;
+                aiActionHistoryMatchIndex = 0;
+                aiRenderActionHistoryPanel();
+            });
+        }
         bindClick(document.getElementById('ai-action-history-ask-btn'), () => aiAskAboutActionHistory());
         const actionHistorySearch = document.getElementById('ai-action-history-search');
         if (actionHistorySearch) {
@@ -32653,6 +32804,49 @@ Motility without chemotaxis => (flagell* OR cili* OR motility OR motile) AND NOT
         bindClick(document.getElementById('protein-info-close-btn'), () => closeProteinInfoBox());
         bindClick(document.getElementById('mind-map-grow-btn'), () => modifySelection(1, { actor: 'Human' }));
         bindClick(document.getElementById('mind-map-shrink-btn'), () => modifySelection(-1));
+        const groupControl = document.getElementById('selection-group-control');
+        const groupTrigger = document.getElementById('selection-group-trigger');
+        const groupMenu = document.getElementById('selection-group-submenu');
+        const positionGroupMenu = () => {
+            const rect = groupTrigger.getBoundingClientRect();
+            const width = Math.min(260, window.innerWidth - 16);
+            groupMenu.style.left = `${rect.left >= width + 8 ? rect.left - width : Math.min(window.innerWidth - width - 8, rect.right)}px`;
+            groupMenu.style.top = `${Math.max(8, Math.min(rect.top, window.innerHeight - groupMenu.offsetHeight - 8))}px`;
+        };
+        groupControl.addEventListener('mouseenter', positionGroupMenu);
+        groupControl.addEventListener('focusin', positionGroupMenu);
+        groupControl.addEventListener('mouseleave', () => {
+            groupControl.classList.remove('open');
+            groupTrigger.setAttribute('aria-expanded', 'false');
+        });
+        bindClick(groupTrigger, () => {
+            groupControl.classList.toggle('open');
+            groupTrigger.setAttribute('aria-expanded', String(groupControl.classList.contains('open')));
+            positionGroupMenu();
+        });
+        groupMenu.querySelectorAll('[data-selection-group]').forEach(button => {
+            bindClick(button, () => {
+                const loading = document.getElementById('selection-group-loading');
+                if (!loading.hidden) return;
+                loading.hidden = false;
+                groupControl.classList.remove('open');
+                groupTrigger.setAttribute('aria-expanded', 'false');
+                document.getElementById('shortest-path-menu').classList.remove('open', 'open-above', 'open-below');
+                document.getElementById('shortest-path-toggle-btn').setAttribute('aria-expanded', 'false');
+                document.removeEventListener('click', closeShortestPathMenuOnClickOutside);
+                // Give the browser a chance to paint the badge before the synchronous selection work.
+                requestAnimationFrame(() => requestAnimationFrame(async () => {
+                    try {
+                        await selectProteinsInSameGroups(button.dataset.selectionGroup);
+                    } catch (error) {
+                        console.error('Could not select proteins by group:', error);
+                        displayStringScapeNotification({ text: 'Could not calculate the selected protein groups.', button1_text: 'Close' });
+                    } finally {
+                        loading.hidden = true;
+                    }
+                }));
+            });
+        });
         bindClick(document.getElementById('info-box-toggle'), () => {
             const box=document.getElementById('info-box'),button=document.getElementById('info-box-toggle');
             const minimized=box.classList.toggle('info-box-minimized');

@@ -529,6 +529,7 @@
         #ai-menu-dropdown button {
             display: block;
             width: 100%;
+            margin: 0;
             padding: 10px 14px;
             background: none;
             border: none;
@@ -1147,7 +1148,8 @@
             top: 100%;
             right: 0;
             margin-top: 4px;
-            min-width: 170px;
+            width: 220px;
+            max-width: calc(100vw - 20px);
             background: var(--surface-color-panel);
             border: 1px solid var(--border-color-strong);
             border-radius: 8px;
@@ -1174,11 +1176,14 @@
         #ai-history-menu-dropdown .ai-history-filter {
             display: flex;
             align-items: center;
-            gap: 8px;
-            padding: 8px 14px;
+            justify-content: space-between;
+            gap: 12px;
+            margin: 0;
+            padding: 6px 14px;
             width: 100%;
             box-sizing: border-box;
-            color: var(--muted-text-color);
+            color: var(--text-color);
+            font-size: 0.85rem;
             text-align: left;
             cursor: pointer;
         }
@@ -1202,6 +1207,48 @@
         #ai-history-menu-dropdown button:last-child {
             border-radius: 0 0 8px 8px;
         }
+        #ai-action-history-view-toggle {
+            display: inline-flex;
+            align-self: flex-start;
+            padding: 3px;
+            margin-bottom: 8px;
+            border-radius: 8px;
+            background: var(--surface-color-panel);
+        }
+        #ai-action-history-view-toggle button {
+            width: auto;
+            margin: 0;
+            border: 0;
+            border-radius: 6px;
+            padding: 5px 12px;
+            background: transparent;
+            color: var(--muted-text-color);
+            cursor: pointer;
+            font: inherit;
+            font-size: 0.8rem;
+        }
+        #ai-action-history-view-toggle button[aria-pressed="true"] {
+            background: var(--accent-color);
+            color: #fff;
+        }
+        #ai-action-history-list {
+            margin: 0;
+            padding: 12px 18px 12px 32px;
+            color: var(--text-color);
+            font-size: 0.85rem;
+            line-height: 1.5;
+            overflow-wrap: anywhere;
+        }
+        #ai-action-history-list li { padding: 3px 0; }
+        #ai-action-history-list li::marker { color: var(--muted-text-color); }
+        #ai-action-history-list li[data-actor="human"]::marker { color: #3d9fe8; }
+        #ai-action-history-list li[data-actor="ai"]::marker { color: #a67df2; }
+        #ai-action-history-list .ai-history-actor { font-weight: 700; color: var(--muted-text-color); }
+        #ai-action-history-list [data-actor="human"] .ai-history-actor { color: #3d9fe8; }
+        #ai-action-history-list [data-actor="ai"] .ai-history-actor { color: #a67df2; }
+        #ai-action-history-list .ai-history-detail { white-space: pre-wrap; color: var(--muted-text-color); }
+        body[data-app-mode="light"] #ai-action-history-list [data-actor="human"] .ai-history-actor { color: #14669f; }
+        body[data-app-mode="light"] #ai-action-history-list [data-actor="ai"] .ai-history-actor { color: #7040b8; }
         #ai-action-history-box {
             flex: 1;
             min-height: 0;
@@ -1223,12 +1270,12 @@
             font-size: 0.82rem;
             line-height: 1.5;
         }
-        #ai-action-history-script .ai-history-search-match {
+        #ai-action-history-box .ai-history-search-match {
             background: rgba(255, 214, 64, 0.45);
             color: inherit;
             border-radius: 2px;
         }
-        #ai-action-history-script .ai-history-search-match.active {
+        #ai-action-history-box .ai-history-search-match.active {
             background: #ffd640;
             color: #151515;
         }
@@ -2560,7 +2607,7 @@
             transform: translateX(-50%);
             margin: 0;
             z-index: 14; /* Keep the full bottom border above both curved joins. */
-            max-height: min(660px, calc(100dvh - 100px));
+            max-height: min(660px, var(--view-menu-available-height, calc(100dvh - 100px)));
             overflow-y: auto;
             cursor: default;
         }
@@ -3301,11 +3348,12 @@
             z-index: 35;
             display: none;
             width: 100%;
-            padding: 12px;
+            padding: .75rem;
             border: 1px solid var(--border-color);
-            border-radius: 14px;
-            background: var(--surface-color-soft);
-            box-shadow: 0 14px 34px var(--shadow-color);
+            border-radius: .75rem;
+            background: var(--surface-color-panel);
+            color: var(--text-color);
+            box-shadow: 0 16px 38px var(--shadow-color);
         }
 
         #shortest-path-menu.open {
@@ -3322,11 +3370,60 @@
             bottom: auto;
         }
 
+        #selection-group-submenu {
+            position: fixed;
+            z-index: 36;
+            display: none;
+            width: min(260px, calc(100vw - 16px));
+            max-height: calc(100vh - 16px);
+            overflow-y: auto;
+            box-sizing: border-box;
+            padding: .75rem;
+            border: 1px solid var(--border-color);
+            border-radius: .75rem;
+            background: var(--surface-color-panel);
+            box-shadow: 0 16px 38px var(--shadow-color);
+        }
+        #selection-group-control:hover #selection-group-submenu,
+        #selection-group-control:focus-within #selection-group-submenu,
+        #selection-group-control.open #selection-group-submenu { display: flex; flex-direction: column; gap: .35rem; }
+
+        #selection-group-loading {
+            position: fixed;
+            top: 16px;
+            left: 50%;
+            transform: translateX(-50%);
+            z-index: 10001;
+            display: flex;
+            align-items: center;
+            gap: 9px;
+            padding: 9px 14px;
+            border: 1px solid var(--border-color);
+            border-radius: .75rem;
+            background: var(--surface-color-panel);
+            color: var(--text-color);
+            box-shadow: 0 8px 24px var(--shadow-color);
+            font-size: 13px;
+        }
+        #selection-group-loading[hidden] { display: none; }
+        #selection-group-loading .selection-group-spinner {
+            width: 15px;
+            height: 15px;
+            border: 2px solid var(--border-color);
+            border-top-color: var(--accent-color-soft);
+            border-radius: 50%;
+            animation: selection-group-spin .8s linear infinite;
+        }
+        @keyframes selection-group-spin { to { transform: rotate(360deg); } }
+
         #shortest-path-options { margin-top: 10px; }
 
         #shortest-path-menu .shortest-path-menu-title {
-            font-size: 12px;
-            color: var(--muted-text-color);
+            font-size: .78rem;
+            font-weight: 700;
+            letter-spacing: .04em;
+            text-transform: uppercase;
+            color: var(--accent-color-soft);
             margin: 0 0 10px 0;
         }
 
@@ -3336,13 +3433,43 @@
             gap: 8px;
         }
 
-        #shortest-path-menu .shortest-path-menu-actions button {
+        #shortest-path-menu .shortest-path-menu-actions button,
+        #shortest-path-menu #coll-add-btn-container > button {
             width: 100%;
             justify-content: flex-start;
             text-align: left;
             margin: 0;
             white-space: normal;
-            padding: 8px 10px;
+            padding: .55rem .7rem;
+            border: 0;
+            border-radius: .5rem;
+            background: #334155 !important;
+            color: #e2e8f0;
+            font: inherit;
+            font-size: .8125rem;
+            line-height: 1.25;
+            overflow-wrap: anywhere;
+        }
+
+        #shortest-path-menu .shortest-path-menu-actions button:hover,
+        #shortest-path-menu #coll-add-btn-container > button:hover {
+            background: #475569 !important;
+        }
+
+        #shortest-path-menu button:focus-visible {
+            outline: 2px solid var(--accent-color-soft);
+            outline-offset: 2px;
+        }
+
+        body[data-app-mode="light"] #shortest-path-menu .shortest-path-menu-actions button,
+        body[data-app-mode="light"] #shortest-path-menu #coll-add-btn-container > button {
+            background: var(--surface-color-panel-alt) !important;
+            color: var(--text-color);
+        }
+
+        body[data-app-mode="light"] #shortest-path-menu .shortest-path-menu-actions button:hover,
+        body[data-app-mode="light"] #shortest-path-menu #coll-add-btn-container > button:hover {
+            background: var(--button-bg-hover) !important;
         }
 
         .variable-file-btn {
@@ -3645,6 +3772,7 @@
             max-width: 100%;
             cursor: pointer;
         }
+        body:not(.developer-mode) .developer-only { display: none !important; }
         #analytics-toggle,
         #includeStringScapeLogo,
         .settings-switch {
@@ -5537,6 +5665,7 @@
     <link rel="stylesheet" href="expression.css?v=geo-sample-data">
 </head>
 <body>
+<div id="selection-group-loading" role="status" aria-live="polite" hidden><span class="selection-group-spinner" aria-hidden="true"></span> Selecting proteins...</div>
 <div id="ui-layer">
     <div id="ui-layer-toggle-tab" class="toggle-tab"><span>◂</span></div>
     
@@ -5580,7 +5709,7 @@
         </div>
 
         <button id="startBtn" class="startBtn" disabled>Build Network</button>
-        <button id="downloadLoadDiagnosticsBtn" type="button" class="btn-secondary" style="width:100%; margin-top:6px;" disabled><i class="fa-solid fa-download" aria-hidden="true"></i> Load diagnostics</button>
+        <button id="downloadLoadDiagnosticsBtn" type="button" class="btn-secondary developer-only" style="width:100%; margin-top:6px;" disabled><i class="fa-solid fa-download" aria-hidden="true"></i> Load diagnostics</button>
         <button id="pauseBtn" style="display:none; background:#3498db">Pause Build</button>
 
         <div id="progress-wrapper" style="display:none">
@@ -5768,9 +5897,9 @@
             <!-- <input type="range" id="geneBrightnessSlider" min="0" max="1" step="0.01" value="0.9"> -->
         </div>
 
-        <hr class="dropdown-divider">
-        <span class="dropdown-toggle panel-section-heading">Variables <i class="fa-solid fa-chevron-down" aria-hidden="true"></i></span>
-        <div id="variables-drop" class="dropdown-content">
+        <hr class="dropdown-divider developer-only">
+        <span class="dropdown-toggle panel-section-heading developer-only">Variables <i class="fa-solid fa-chevron-down" aria-hidden="true"></i></span>
+        <div id="variables-drop" class="dropdown-content developer-only">
             <button id="pill-blue-btn" style="width:100%;">Variable Settings</button>
         </div>
 
@@ -5862,7 +5991,7 @@
                 <button type="button" id="render-gpu-btn" aria-pressed="false" disabled>GPU</button>
             </div>
             <div id="render-gpu-status" role="status" style="font-size:11px; line-height:1.35;"></div>
-            <button type="button" id="physics-diagnostics-btn" style="width:100%; margin:6px 0; background:var(--button-bg-hover); color:var(--text-color); border:0; border-radius:999px;"><i class="fa-solid fa-download" aria-hidden="true"></i> Diagnostics</button>
+            <button type="button" id="physics-diagnostics-btn" class="developer-only" style="width:100%; margin:6px 0; background:var(--button-bg-hover); color:var(--text-color); border:0; border-radius:999px;"><i class="fa-solid fa-download" aria-hidden="true"></i> Diagnostics</button>
             <label>Energy (alpha) <span id="val-alp" class="slider-val">1</span></label>
             <input type="range" id="alphaSlider" min="0.001" max="1" step="0.001" value="1.0">
 
@@ -6005,6 +6134,10 @@
             The app accepts CSV, TSV, Pipe-separated, semicolon-separated, Space-separated, and .h5 files.
             </p>
         </details>
+        <label class="analytics-toggle-row" style="font-size:1.1em; margin-bottom: 15px;">
+            <span>Developer mode</span>
+            <input id="developer-mode-toggle" class="settings-switch" type="checkbox" role="switch">
+        </label>
         <button class="btn-secondary about-stringscape-btn" style="margin-bottom: auto; width: 100%;">About StringScape</button>
     </div>
 </div>
@@ -6153,10 +6286,10 @@
                     <button id="ai-download-history-menu-btn" type="button">Download History</button>
                     <div class="ai-history-menu-divider"></div>
                     <div class="ai-history-display-heading">Display:</div>
-                    <label class="ai-history-filter"><input id="ai-history-filter-actions" type="checkbox" checked> Actions</label>
-                    <label class="ai-history-filter"><input id="ai-history-filter-tool-responses" type="checkbox" checked> Tool call responses</label>
-                    <label class="ai-history-filter"><input id="ai-history-filter-chat" type="checkbox" checked> Chat messages</label>
-                    <label class="ai-history-filter"><input id="ai-history-filter-thoughts" type="checkbox"> AI thoughts</label>
+                    <label class="ai-history-filter"><span>Actions</span><input id="ai-history-filter-actions" class="settings-switch" type="checkbox" role="switch" checked></label>
+                    <label class="ai-history-filter"><span>Tool call responses</span><input id="ai-history-filter-tool-responses" class="settings-switch" type="checkbox" role="switch" checked></label>
+                    <label class="ai-history-filter"><span>Chat messages</span><input id="ai-history-filter-chat" class="settings-switch" type="checkbox" role="switch" checked></label>
+                    <label class="ai-history-filter"><span>AI thoughts</span><input id="ai-history-filter-thoughts" class="settings-switch" type="checkbox" role="switch"></label>
                 </div>
             </div>
             <button id="ai-close-panel-btn" type="button" aria-label="Close AI panel">&times;</button>
@@ -6229,7 +6362,7 @@
             <div id="ai-action-history-header-text">
                 <div id="ai-action-history-toolbar">
                     <!-- <h3 id="ai-action-history-title">Action History</h3> -->
-                    <input id="ai-action-history-search" type="search" placeholder="Search script..." aria-label="Search action history script">
+                    <input id="ai-action-history-search" type="search" placeholder="Search history..." aria-label="Search action history">
                     <div id="ai-action-history-search-nav" aria-label="Search result navigation">
                         <button id="ai-action-history-prev-btn" type="button" title="Previous match" aria-label="Previous match">&#9650;</button>
                         <span id="ai-action-history-search-count" aria-live="polite">0/0</span>
@@ -6239,8 +6372,13 @@
                 </div>
             </div>
         </div>
+        <div id="ai-action-history-view-toggle" role="group" aria-label="Action history view">
+            <button id="ai-action-history-list-view" type="button" aria-pressed="true">List</button>
+            <button id="ai-action-history-script-view" type="button" aria-pressed="false">Script</button>
+        </div>
         <div id="ai-action-history-box">
-            <pre id="ai-action-history-script"></pre>
+            <ul id="ai-action-history-list"></ul>
+            <pre id="ai-action-history-script" hidden></pre>
         </div>
     </div>
 
@@ -6386,8 +6524,6 @@
             <div class="info-controls" id="info-controls">
                 <button id="mind-map-parent-btn" class="action-btn" style="display:none; padding:0 9px; height:31px; align-items:center; justify-content:center;" title="Select Parents of Selected Nodes">Parent</button>
                 <button id="mind-map-child-btn" class="action-btn" style="display:none; padding:0 9px; height:31px; align-items:center; justify-content:center;" title="Select Children of Selected Nodes">Child</button>
-                <button id="mind-map-grow-btn" class="action-btn" style="padding: 0 9px;" title="Expand Selection">Grow</button>
-                <button id="mind-map-shrink-btn" class="action-btn" style="padding: 0 9px;" title="Undo Selection / Step Back">Shrink</button>
             </div>
             <button id="info-box-toggle" class="action-btn" type="button" aria-expanded="true" aria-label="Minimise selection info" title="Minimise selection info"><span>Selection info</span><i class="fa-solid fa-chevron-down" aria-hidden="true"></i></button>
         </div>
@@ -6397,6 +6533,21 @@
             <button id="shortest-path-toggle-btn" type="button" class="action-btn" aria-expanded="false" aria-controls="shortest-path-menu">Actions <i class="fa-solid fa-chevron-down" aria-hidden="true" style="margin-left:8px;"></i></button>
             <div id="shortest-path-menu" aria-label="Selection actions">
                 <div id="coll-add-btn-container"></div>
+                <div class="shortest-path-menu-actions" style="margin-top: 10px;">
+                    <button id="mind-map-grow-btn" type="button">Expand selection to neighbours</button>
+                    <button id="mind-map-shrink-btn" type="button">Shrink selection</button>
+                    <div id="selection-group-control">
+                        <button id="selection-group-trigger" type="button" aria-haspopup="true" aria-expanded="false">Select all proteins that... <i class="fa-solid fa-chevron-left" aria-hidden="true"></i></button>
+                        <div id="selection-group-submenu" aria-label="Select proteins by group">
+                            <button type="button" data-selection-group="complex">...are in the same complex (PDBs merged)</button>
+                            <button type="button" data-selection-group="name">...whose names start the same</button>
+                            <button type="button" data-selection-group="process">...have the same biological process</button>
+                            <button type="button" data-selection-group="association">...are associated with this protein(s)</button>
+                            <button type="button" data-selection-group="cluster">...are in the same specific local network cluster</button>
+                            <button type="button" data-selection-group="activity">...have the same activity</button>
+                        </div>
+                    </div>
+                </div>
                 <div id="shortest-path-options">
                 <div class="shortest-path-menu-title" style="display:flex; justify-content:space-between; gap:10px; align-items:center">
                     <span>Path options</span>
@@ -6768,7 +6919,7 @@
 <script src="../protein_modeller/batch/transparency.js?v=20261130"></script>
 <script src="cell-landscape.js?v=20261130-dialog-layout"></script>
 <script src="network-gpu-renderer.js?v=20261202-node-antialiasing-sharp"></script>
-<script id="main-script" src="script.js?v=20261202-default-gpu-rendering"></script>
+<script id="main-script" src="script.js?v=20261202-developer-mode"></script>
 <script src="variable-menus.js?v=expression-menu-ellipsis"></script>
 <script type="module" src="remote.js"></script>
 
