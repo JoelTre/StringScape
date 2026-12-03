@@ -8194,8 +8194,13 @@ sys.modules['stringscape'] = _stringscape_module
         }
         document.getElementById('ai-cloud-model')?.addEventListener('change', aiHandleCloudModelChange);
         aiInitCloudModelDropdown();
-        aiSetConnectionMode('free');
-        document.querySelectorAll('[data-ai-mode]').forEach(button => button.addEventListener('click', () => aiSetConnectionMode(button.dataset.aiMode)));
+        let savedConnectionMode = 'free';
+        try { savedConnectionMode = localStorage.getItem('stringscape_ai_connection_mode') || 'free'; } catch {}
+        aiSetConnectionMode(savedConnectionMode);
+        document.querySelectorAll('[data-ai-mode]').forEach(button => button.addEventListener('click', () => {
+            aiSetConnectionMode(button.dataset.aiMode);
+            try { localStorage.setItem('stringscape_ai_connection_mode', aiConnectionMode); } catch {}
+        }));
         document.getElementById('ai-free-connect-btn')?.addEventListener('click', aiConnectFree);
         document.getElementById('ai-disconnect-btn')?.addEventListener('click', () => { if (aiActiveConnection) toggleAiConnection(aiActiveConnection.mode); });
         document.getElementById('ai-pause-btn')?.addEventListener('click', () => {
@@ -12124,7 +12129,6 @@ fn computeMain(@builtin(global_invocation_id) gid: vec3<u32>) {
             const repulsion = +document.getElementById('repulsionSlider').value;
             const attraction = +document.getElementById('attractionSlider').value;
             const drift = +document.getElementById('driftSlider').value;
-            const dt = 0.016;
             const readbackBytes = Math.max(1, targetNodes.length) * 16 * 4;
             
             // Defensive: Validate readback buffer can hold the data
@@ -12228,12 +12232,13 @@ fn computeMain(@builtin(global_invocation_id) gid: vec3<u32>) {
                 gpuState.device.queue.writeBuffer(writeNodeBuffer, 0, copy.buffer, copy.byteOffset, copy.byteLength);
             }
 
-            // Keep Full Network centered by correcting translation drift each frame.
+            // Center on connected nodes so singletons cannot pull the network away.
+            const connectedIds = getConnectedNodeIds(targetNodes, targetLinks);
             let sumX = 0;
             let sumY = 0;
             let validCount = 0;
             targetNodes.forEach(node => {
-                if (!Number.isFinite(node.x) || !Number.isFinite(node.y)) return;
+                if (!connectedIds.has(node.id) || !Number.isFinite(node.x) || !Number.isFinite(node.y)) return;
                 sumX += node.x;
                 sumY += node.y;
                 validCount++;
@@ -12262,6 +12267,18 @@ fn computeMain(@builtin(global_invocation_id) gid: vec3<u32>) {
                     // Keep GPU state aligned with CPU recentering to avoid frame-to-frame drift artifacts.
                     gpuState.device.queue.writeBuffer(writeNodeBuffer, 0, copy.buffer, copy.byteOffset, copy.byteLength);
                 }
+            }
+
+            // The shader integrates position as pos += vel, i.e. one unit per step.
+            if (removeNetworkRotation(targetNodes, connectedIds, 1)) {
+                targetNodes.forEach((node, index) => {
+                    const base = index * 16;
+                    copy[base] = node.x;
+                    copy[base + 1] = node.y;
+                    copy[base + 2] = node.vx;
+                    copy[base + 3] = node.vy;
+                });
+                gpuState.device.queue.writeBuffer(writeNodeBuffer, 0, copy.buffer, copy.byteOffset, copy.byteLength);
             }
 
             if (enforceCircularDriftLimit(targetNodes)) {
@@ -12436,18 +12453,93 @@ fn computeMain(@builtin(global_invocation_id) gid: vec3<u32>) {
         return changed;
     }
 
+    function getConnectedNodeIds(targetNodes, targetLinks) {
+        const nodeIds = new Set(targetNodes.map(node => node.id));
+        const connectedIds = new Set();
+        for (const link of targetLinks) {
+            const source = link.source?.id ?? link.source;
+            const target = link.target?.id ?? link.target;
+            if (source === target || !nodeIds.has(source) || !nodeIds.has(target)) continue;
+            connectedIds.add(source);
+            connectedIds.add(target);
+        }
+        return connectedIds;
+    }
+
+    // Remove the best-fit rigid rotation while leaving internal motion intact.
+    // A fixed node anchors the layout, so do not rotate it away from its pin.
+    function removeNetworkRotation(targetNodes, connectedIds, step) {
+        if (targetNodes.some(node => Number.isFinite(node.fx) || Number.isFinite(node.fy))) return false;
+        const connected = targetNodes.filter(node => connectedIds.has(node.id)
+            && Number.isFinite(node.x) && Number.isFinite(node.y)
+            && Number.isFinite(node.vx) && Number.isFinite(node.vy));
+        if (connected.length < 2) return false;
+        let cx = 0, cy = 0, vx = 0, vy = 0;
+        for (const node of connected) {
+            cx += node.x; cy += node.y; vx += node.vx; vy += node.vy;
+        }
+        cx /= connected.length; cy /= connected.length;
+        vx /= connected.length; vy /= connected.length;
+        let angularMomentum = 0, moment = 0;
+        for (const node of connected) {
+            const x = node.x - cx, y = node.y - cy;
+            angularMomentum += x * (node.vy - vy) - y * (node.vx - vx);
+            moment += x * x + y * y;
+        }
+        if (moment < 1e-12) return false;
+        const omega = angularMomentum / moment;
+        if (!Number.isFinite(omega) || Math.abs(omega) < 1e-12) return false;
+        const angle = -omega * step, cos = Math.cos(angle), sin = Math.sin(angle);
+        for (const node of targetNodes) {
+            if (![node.x, node.y, node.vx, node.vy].every(Number.isFinite)) continue;
+            const x = node.x - cx, y = node.y - cy;
+            const correctedVx = node.vx + omega * y;
+            const correctedVy = node.vy - omega * x;
+            node.x = cx + cos * x - sin * y;
+            node.y = cy + sin * x + cos * y;
+            node.vx = vx + cos * (correctedVx - vx) - sin * (correctedVy - vy);
+            node.vy = vy + sin * (correctedVx - vx) + cos * (correctedVy - vy);
+        }
+        return true;
+    }
+
+    function createConnectedCenterForce(getLinks) {
+        let forceNodes = [];
+        function force() {
+            const connectedIds = getConnectedNodeIds(forceNodes, getLinks());
+            let sumX = 0, sumY = 0, count = 0;
+            for (const node of forceNodes) {
+                if (!connectedIds.has(node.id) || !Number.isFinite(node.x) || !Number.isFinite(node.y)) continue;
+                sumX += node.x;
+                sumY += node.y;
+                count++;
+            }
+            if (!count) return;
+            const shiftX = window.innerWidth / 2 - sumX / count;
+            const shiftY = window.innerHeight / 2 - sumY / count;
+            for (const node of forceNodes) {
+                node.x += shiftX;
+                node.y += shiftY;
+            }
+        }
+        force.initialize = nodes => { forceNodes = nodes; };
+        return force;
+    }
+
     simulation = d3.forceSimulation()
         .force("link", d3.forceLink().id(d => d.id).distance(70))
         .force("charge", d3.forceManyBody().strength(-150))
         .force("x", d3.forceX(window.innerWidth / 2).strength(0))
         .force("y", d3.forceY(window.innerHeight / 2).strength(0))
-        .force("center", d3.forceCenter(window.innerWidth / 2, window.innerHeight / 2))
+        .force("center", createConnectedCenterForce(() => simulation.force('link').links()))
         .force("complex-clustering", createComplexClusteringForce())
         .force("soft-boundary", createSoftCanvasBoundaryForce())
         .on("tick", () => {
             const diagnostic = currentViewId === 'base' && !useGpuPhysics() && canPhysicsRun() ? recordPhysicsTick('cpu') : null;
             const callbackStart = performance.now();
             if (isSettling && simulation.alpha() < 0.05) isSettling = false;
+            const physicsNodes = simulation.nodes();
+            removeNetworkRotation(physicsNodes, getConnectedNodeIds(physicsNodes, simulation.force('link').links()), 1);
             enforceCircularDriftLimit(nodes);
             if (diagnostic) drawWithRenderDiagnostics(diagnostic);
             else draw();
@@ -14984,6 +15076,7 @@ fn computeMain(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     function clearSessionAppData() {
+        if (typeof cancelAiVariableForSessionChange === 'function') cancelAiVariableForSessionChange();
         proteinComplexStructuresSessionRevision++;
         structuresSessionNeedsResume = false;
         proteinComplexStructuresMetadataById.clear();
@@ -15563,6 +15656,7 @@ fn computeMain(@builtin(global_invocation_id) gid: vec3<u32>) {
         const record = connectedSessionFolders[0];
         if (!record) return false;
         await writeSessionFilesToFolder(record.handle, folderName, files);
+        openedSessionDirectory = await record.handle.getDirectoryHandle(folderName);
         activeSessionFolderName = folderName;
         window.activeSessionFolderName = activeSessionFolderName;
         return true;
@@ -15584,6 +15678,7 @@ fn computeMain(@builtin(global_invocation_id) gid: vec3<u32>) {
             } else if (window.showDirectoryPicker) {
                 const parentDir = await window.showDirectoryPicker({ mode: 'readwrite' });
                 await writeSessionFilesToFolder(parentDir, folderName, files);
+                openedSessionDirectory = await parentDir.getDirectoryHandle(folderName);
             } else {
                 files.forEach(([name, content, mime]) => {
                     const blob = new Blob([content], { type: mime });
@@ -15952,7 +16047,7 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
         try {
             await measureLoadStage(report, 'Enumerate folder and obtain files', async () => {
                 for await (const [name, handle] of session.handle.entries()) {
-                    if (handle.kind === 'file') files.push(await handle.getFile());
+                    if (handle.kind === 'file' && !isAiVariableFile(name) && !isAiVariableMetadataFile(name)) files.push(await handle.getFile());
                 }
             });
             if (!files.length) { finishLoadDiagnostics(report, 'empty'); setLoadProgress('No files found', 0); return; }
@@ -15963,6 +16058,7 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
             await measureLoadStage(report, 'Restore session', () => applyUploadedSessionFiles());
             await aiLoadSessionActionHistory(files);
             openedSessionDirectory = session.handle;
+            await restoreAiVariables(session.handle);
             document.querySelectorAll('.protein-complex-homology-host iframe').forEach(frame=>{frame.savedProteinModelGeneration=frame.contentWindow?.getComplexAiState?.().generation;});
             activeSessionFolderName = session.name;
             window.activeSessionFolderName = session.name;
@@ -20953,7 +21049,12 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
         }
 
         const selectedIds = Array.from(getEffectiveSelectedNodesSet() || []);
-        if (proteinInfoMode === 'orthology') {
+        if (proteinInfoMode === 'ai_variable') {
+            heading.textContent = selectedIds.length === 1 ? `${getPreferredProteinName(selectedIds[0])} (${selectedIds[0]})` : selectedIds.length ? `${selectedIds.length} proteins` : 'AI variable';
+            proteinInfoStructureRenderToken++;
+            disposeProteinInfoMolstarViewer();
+            renderProteinInfoAiVariables(body, selectedIds);
+        } else if (proteinInfoMode === 'orthology') {
             heading.textContent = selectedIds.length === 1 ? `${getPreferredProteinName(selectedIds[0])} (${selectedIds[0]})` : selectedIds.length ? `${selectedIds.length} proteins` : 'Orthology';
             proteinInfoStructureRenderToken++;
             disposeProteinInfoMolstarViewer();
@@ -24675,10 +24776,12 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
             const subSim = d3.forceSimulation(subNodes)
             .force("link", d3.forceLink(subLinks).id(d => d.id).distance(70))
             .force("charge", d3.forceManyBody().strength(-150))
-            .force("center", d3.forceCenter(window.innerWidth / 2, window.innerHeight / 2))
+            .force("center", createConnectedCenterForce(() => subSim.force('link').links()))
             .force("complex-clustering", createComplexClusteringForce())
                 .force("soft-boundary", createSoftCanvasBoundaryForce())
             .on("tick", () => {
+                const physicsNodes = subSim.nodes();
+                removeNetworkRotation(physicsNodes, getConnectedNodeIds(physicsNodes, subSim.force('link').links()), 1);
                 enforceCircularDriftLimit(subNodes);
                 if (physicsAutoPlayFromPause && subSim.alpha() < 0.005) {
                     subSim.stop();
@@ -31029,7 +31132,7 @@ Motility without chemotaxis => (flagell* OR cili* OR motility OR motile) AND NOT
         document.getElementById('stat-nodes-text').innerHTML = `Proteins: <b>${nodeMap.size.toLocaleString()} / ${fullAdjacency.size.toLocaleString()}</b>`;
         document.getElementById('stat-links-text').innerHTML = `Links: <b>${count.toLocaleString()} / ${total.toLocaleString()}</b>`;
         document.getElementById('stat-speed-text').innerHTML = `Speed: <b>${displayLps.toLocaleString()}</b> links/s`;
-        document.getElementById('elapsed-display').innerText = `Elapsed: ${Math.round(elapsed)}s`;
+        document.getElementById('elapsed-display').innerText = `Elapsed: ${elapsed.toFixed(3)}s`;
         document.getElementById('etc-display').innerText = isDone ? "Remaining: 0s" : 
             (displayLps > 0 ? `Remaining: ${etc}s` : "Remaining: --s");
 

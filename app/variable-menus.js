@@ -1,7 +1,7 @@
 // Keep native selects as the source of truth for application state and handlers.
 (() => {
     const ids = ['colorMode', 'clusterVariableMode', 'nodeBorderColorMode', 'nodeSizeVariable', 'nodeBorderWidthMode',
-        'nodeLabelField', 'linkMode', 'linkVisibilityMode', 'linkWidthMode', 'bgMode', 'colorTheme', 'searchScope'];
+        'nodeLabelField', 'linkMode', 'linkVisibilityMode', 'linkWidthMode', 'bgMode', 'colorTheme', 'searchScope', 'ai-variable-scope'];
     const numeric = new Set(['expression', 'mutations', 'layer', 'centrality', 'local_clustering_coefficient', 'eigen',
         'embeddings', 'annotation', 'size', 'pdb_structure_count', 'score', 'gene_exon_count', 'gc_content', 'genomic_position']);
     const categorical = new Set(['paralogues', 'collection', 'characterization', 'localization',
