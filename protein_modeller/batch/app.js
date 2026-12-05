@@ -1,4 +1,7 @@
 'use strict';
+const landscapeEmbedded=new URLSearchParams(location.search).get('landscape')==='1';
+let landscapeHooks=null,landscapeSavedQueue=false,landscapePreparing=false;
+if(landscapeEmbedded)document.documentElement.dataset.landscapeEmbed='true';
 const $=s=>document.querySelector(s), columns=['What do you want a model of?','Reference PDB IDs','AlphaFold IDs, UniProt IDs, or PDB IDs'];
 let rows=[],folder=null,manifest={version:1,entries:[]},running=false,stop=false,pauseRequested=false,pauseWake=null,workerReady=false,settingsReady=false,speciesReady=false,viewerReady=null,imageUrl=null,thumbUrls=[],diagnosticRecords=[];
 function parseCSV(text){let rows=[],row=[],field='',quoted=false;for(let i=0;i<text.length;i++){const c=text[i];if(quoted){if(c==='"'&&text[i+1]==='"'){field+='"';i++;}else if(c==='"')quoted=false;else field+=c;}else if(c==='"'){if(field)throw Error('Invalid CSV quote');quoted=true;}else if(c===','){row.push(field);field='';}else if(c==='\r'||c==='\n'){if(c==='\r'&&text[i+1]==='\n')i++;row.push(field);if(row.some(x=>x.trim()))rows.push(row);row=[];field='';}else field+=c;}if(quoted)throw Error('Unclosed quoted CSV field');if(field||row.length){row.push(field);rows.push(row);}const headers=(rows.shift()||[]).map((x,i)=>i===0?x.replace(/^\ufeff/,''):x);if(new Set(headers).size!==headers.length||columns.some(x=>!headers.includes(x)))throw Error('CSV must contain the three required column names exactly.');return rows.map((r,i)=>{if(r.length!==headers.length)throw Error(`CSV row ${i+2} has ${r.length} fields; expected ${headers.length}.`);return Object.fromEntries(headers.map((h,j)=>[h,r[j]]));});}
@@ -26,7 +29,7 @@ function compactEntry(entry){
  const scores=entry.scores&&Object.fromEntries(Object.entries(entry.scores).map(([name,score])=>[name,{mean:score?.mean??null}]));
  return scores?{...metadata,scores}:{...metadata};
 }
-async function saveManifest(){await write(folder,'batch-manifest.json',JSON.stringify({...manifest,entries:manifest.entries.map(compactEntry)},null,2));}
+async function saveManifest(){await write(folder,(typeof landscapeEmbedded!=='undefined'&&landscapeEmbedded)?'landscape-batch-manifest.json':'batch-manifest.json',JSON.stringify({...manifest,entries:manifest.entries.map(compactEntry)},null,2));}
 async function readResultEntry(entry){
  const root=await folder.getDirectoryHandle('models'),dir=await root.getDirectoryHandle(entry.id);
  const result=JSON.parse(await (await read(dir,'result.json')).text());
@@ -49,19 +52,35 @@ async function migrateManifest(){
  if(changed){await saveManifest();manifest.entries=manifest.entries.map(compactEntry);}
 }
 async function key(row){const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(columns.map(c=>row[c]||''))));return Array.from(new Uint8Array(digest),n=>n.toString(16).padStart(2,'0')).join('');}
+// Keep the stable row hash for resume bookkeeping while giving saved folders
+// readable names. Never overwrite a model already present in the session.
+async function landscapeModelFolder(root,row){
+ const reference=String(row[columns[1]]||'').split(/[\s,;]+/).find(value=>/^[0-9][a-z0-9]{3}$/i.test(value));
+ const base=reference?reference.toUpperCase():'Protein model';
+ for(let suffix=1;;suffix++){
+  const name=suffix===1?base:`${base} - ${suffix}`;
+  try{await root.getDirectoryHandle(name);}
+  catch(error){
+   if(error.name==='TypeMismatchError')continue;
+   if(error.name!=='NotFoundError')throw error;
+   return {name,handle:await root.getDirectoryHandle(name,{create:true})};
+  }
+ }
+}
 function updatePages(){const selected=document.querySelector('.tab.active').dataset.tab;document.querySelectorAll('.page').forEach(p=>{const keepWorkerVisible=p.id==='run'&&selected!=='run'&&running;p.hidden=p.id!==selected&&!keepWorkerVisible;p.classList.toggle('run-offscreen',keepWorkerVisible);});}
-function controls(){ $('#start').disabled=running||!workerReady||!settingsReady||!speciesReady||!folder||!rows.length;$('#stop').disabled=!running;$('#pause').disabled=!running;$('#pause').textContent=pauseRequested?'Resume run':'Pause after current row';$('#csv').disabled=running;$('#folder').disabled=running;$('#ai').disabled=running||!workerReady;$('#settings').inert=running;$('#settings-frame').inert=running;$('#save-mode').disabled=running;$('#worker-details > summary').inert=running;$('#species').inert=running;updatePages(); }
+function controls(){ $('#start').disabled=running||landscapePreparing||!workerReady||!settingsReady||!speciesReady||(landscapeEmbedded?!landscapeHooks:(!folder||!rows.length));if(landscapeEmbedded)$('#start').textContent=landscapeSavedQueue?'Resume batch':'Start batch';document.body.classList.toggle('landscape-batch-running',landscapeEmbedded&&running);$('#stop').disabled=!running;$('#pause').disabled=!running;$('#pause').textContent=pauseRequested?'Resume run':'Pause after current row';$('#csv').disabled=running;$('#folder').disabled=running;$('#ai').disabled=running||!workerReady;$('#settings').inert=running;$('#settings-frame').inert=running;$('#save-mode').disabled=running;$('#worker-details > summary').inert=running;$('#species').inert=running;updatePages(); }
 for(const b of document.querySelectorAll('.tab'))b.onclick=()=>{document.querySelectorAll('.tab').forEach(x=>x.classList.toggle('active',x===b));updatePages();if(b.dataset.tab==='results'&&folder)renderResults().catch(showError);};
 $('#csv').onchange=async e=>{try{rows=parseCSV(await e.target.files[0].text());$('#csv-status').textContent=`${e.target.files[0].name} — ${rows.length} rows loaded.`;table($('#preview'),rows.slice(0,10));table($('#queue'),rows.map((row,i)=>({row:i+2,input:row,name:row[columns[0]]||row[columns[1]]||row[columns[2]]||`Row ${i+2}`,status:'Pending'})));}catch(err){rows=[];$('#csv-status').textContent=err.message;table($('#preview'),[]);table($('#queue'),[]);}controls();};
 let rememberedFolder=null,folderChoiceStarted=false;
 function folderStore(mode,action){return new Promise((resolve,reject)=>{const request=indexedDB.open('stringscape-batch',1);request.onupgradeneeded=()=>request.result.createObjectStore('settings');request.onerror=()=>reject(request.error);request.onsuccess=()=>{const db=request.result,tx=db.transaction('settings',mode),store=tx.objectStore('settings');let result;try{const operation=action(store);operation.onsuccess=()=>{result=operation.result;};}catch(error){db.close();reject(error);return;}tx.oncomplete=()=>{db.close();resolve(result);};tx.onerror=()=>{db.close();reject(tx.error);};tx.onabort=()=>{db.close();reject(tx.error||Error('Folder storage was interrupted.'));};};});}
-async function connectFolder(chosen){let data;try{data=JSON.parse(await (await read(chosen,'batch-manifest.json')).text());if(data.version!==1||!Array.isArray(data.entries))throw Error('Unsupported batch manifest.');}catch(e){if(e.name!=='NotFoundError')throw e;data={version:1,entries:[]};}folder=chosen;manifest=data;diagnosticRecords=[];try{const diagnostics=JSON.parse(await (await read(folder,'batch-diagnostics.json')).text());if(Array.isArray(diagnostics.entries))diagnosticRecords=diagnostics.entries;}catch(e){if(e.name!=='NotFoundError')throw e;}await migrateManifest();$('#folder-status').textContent=`Connected: ${folder.name}`;$('#reconnect-folder').hidden=true;await renderResults();controls();}
+async function connectFolder(chosen){let data;try{data=JSON.parse(await (await read(chosen,landscapeEmbedded?'landscape-batch-manifest.json':'batch-manifest.json')).text());if(data.version!==1||!Array.isArray(data.entries))throw Error('Unsupported batch manifest.');}catch(e){if(e.name!=='NotFoundError')throw e;data={version:1,entries:[]};}folder=chosen;manifest=data;diagnosticRecords=[];try{const diagnostics=JSON.parse(await (await read(folder,landscapeEmbedded?'landscape-batch-diagnostics.json':'batch-diagnostics.json')).text());if(Array.isArray(diagnostics.entries))diagnosticRecords=diagnostics.entries;}catch(e){if(e.name!=='NotFoundError')throw e;}if(!landscapeEmbedded)await migrateManifest();$('#folder-status').textContent=`Connected: ${folder.name}`;$('#reconnect-folder').hidden=true;if(!landscapeEmbedded)await renderResults();controls();}
 $('#folder').onclick=async()=>{folderChoiceStarted=true;try{const chosen=await showDirectoryPicker({mode:'readwrite'});await connectFolder(chosen);rememberedFolder=chosen;try{await folderStore('readwrite',store=>store.put(chosen,'outputFolder'));}catch(error){$('#folder-status').textContent=`Connected: ${chosen.name}. The browser could not remember this folder.`;}}catch(e){if(e.name!=='AbortError')showError(e);}};
 $('#reconnect-folder').onclick=async()=>{try{if(await rememberedFolder.requestPermission({mode:'readwrite'})==='granted')await connectFolder(rememberedFolder);else $('#folder-status').textContent=`Access to ${rememberedFolder.name} was not granted. Reconnect or choose another folder.`;}catch(e){showError(e);}};
 async function restoreFolder(){try{const saved=await folderStore('readonly',store=>store.get('outputFolder'));if(!saved||folderChoiceStarted)return;rememberedFolder=saved;if(await saved.queryPermission({mode:'readwrite'})==='granted'){if(!folderChoiceStarted)await connectFolder(saved);}else if(!folderChoiceStarted){$('#folder-status').textContent=`Previously connected: ${saved.name}. Reconnect to allow access.`;$('#reconnect-folder').hidden=false;}}catch(e){if(!folderChoiceStarted){$('#folder-status').textContent='Could not reconnect the remembered folder. Choose a folder to continue.';showError(e);}}}
 function showError(e){$('#run-status').textContent=e.message;$('#results-status').textContent=e.message;}
 async function setupFrame(frame,worker){await new Promise((resolve,reject)=>{if(frame.contentDocument?.readyState==='complete'&&frame.contentWindow.stringScapeReady)return resolve();let timeout=setTimeout(()=>reject(Error('Modeller did not become ready.')),120000);const poll=setInterval(()=>{if(frame.contentWindow?.stringScapeReady){clearTimeout(timeout);clearInterval(poll);resolve();}},200);});const doc=frame.contentDocument;if(!frame.contentWindow.batchBridge)await new Promise((resolve,reject)=>{let script=doc.createElement('script');script.src=new URL('bridge.js?v=20261126-session-models',location.href).href;script.onload=resolve;script.onerror=reject;doc.body.append(script);});frame.contentWindow.batchBridge.setTheme(document.documentElement.dataset.theme==='light');if(worker){const settings=doc.getElementById('buildSettingsBox');const host=doc.createElement('div');host.id='batch-settings-host';doc.body.append(host);host.append(settings);const style=doc.createElement('style');style.textContent='body > :not(#batch-settings-host):not(#modellerAiDialog):not(script):not(style){position:fixed!important;left:-20000px!important;top:0!important;width:1000px!important} #batch-settings-host{padding:12px} #buildSettingsToggle{display:none}';doc.head.append(style);new ResizeObserver(()=>{if($('#settings').open)frame.style.height=Math.max(100,host.scrollHeight+30)+'px';}).observe(host);}}
 const worker=$('#worker'),settingsFrame=$('#settings-frame');
+if(landscapeEmbedded){worker.src='../index.html?stringscape=1&batchWorker=1';settingsFrame.src='../index.html?stringscape=1&batchSettings=1';}
 function syncEmbeddedThemes(){for(const frame of [worker,settingsFrame,$('#species'),$('#viewer')])frame.contentWindow?.batchBridge?.setTheme(document.documentElement.dataset.theme==='light');}
 new MutationObserver(syncEmbeddedThemes).observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']});
 function showBuildSettings(){
@@ -134,14 +153,26 @@ function makeStageClock(name){
  function change(stage,detail=stage){const now=performance.now();if(current!==stage){if(current)timings[current]=(timings[current]||0)+(now-started);current=stage;started=now;}$('#stage-status').textContent=`${name}: ${detail}…`;}
  return {change,finish(){const now=performance.now();if(current)timings[current]=(timings[current]||0)+(now-started);current=null;return timings;}};
 }
-async function recordDiagnostics(record){diagnosticRecords.push(record);try{await write(folder,'batch-diagnostics.json',JSON.stringify({version:1,entries:diagnosticRecords},null,2));}catch(error){$('#stage-status').textContent=`Could not save performance diagnostics: ${error.message}`;}if($('#diagnostics-dialog').open)renderDiagnostics();}
+async function recordDiagnostics(record){diagnosticRecords.push(record);try{await write(folder,landscapeEmbedded?'landscape-batch-diagnostics.json':'batch-diagnostics.json',JSON.stringify({version:1,entries:diagnosticRecords},null,2));}catch(error){$('#stage-status').textContent=`Could not save performance diagnostics: ${error.message}`;}if($('#diagnostics-dialog').open)renderDiagnostics();}
 $('#start').onclick=async()=>{
- if(running)return;
+ if(running||landscapePreparing)return;
+ if(landscapeEmbedded){
+  landscapePreparing=true;controls();
+  try{
+   const prepared=await landscapeHooks.prepare(parseCSV);
+   if(!prepared){landscapeHooks.onFinish?.();return;}
+   const parsed=parseCSV(prepared.csv);if(!parsed.length)throw Error('The batch CSV has no rows to build.');
+   await connectFolder(prepared.folder);rows=parsed;landscapeSavedQueue=true;
+   $('#csv-status').textContent=`${prepared.name} — ${rows.length} rows loaded.`;
+  }catch(error){if(error.name!=='AbortError')showError(error);landscapeHooks?.onFinish?.();return;}
+  finally{landscapePreparing=false;controls();}
+ }
  running=true;stop=false;pauseRequested=false;$('#worker-details').open=true;const durations=[];
  $('#run-etc').textContent='ETC available after a row finishes.';$('#stage-status').textContent='Preparing batch settings and species…';controls();
  try{
-  const batchSettings=settingsFrame.contentWindow.batchBridge.settingsSnapshot(),saveMode=$('#save-mode').value;
-  worker.contentWindow.batchBridge.applySpecies($('#species').contentWindow.batchBridge.speciesSnapshot());
+  const batchSettings=settingsFrame.contentWindow.batchBridge.settingsSnapshot(),saveMode=landscapeEmbedded?'most':$('#save-mode').value;
+  if(landscapeEmbedded)landscapeHooks?.syncModeller?.(worker);
+  else worker.contentWindow.batchBridge.applySpecies($('#species').contentWindow.batchBridge.speciesSnapshot());
   const queue=[];
   for(let i=0;i<rows.length;i++){const row=rows[i],id=await key(row),existing=manifest.entries.find(e=>e.id===id&&e.status==='completed');queue.push({row:i+2,input:row,name:row[columns[0]]||row[columns[1]]||row[columns[2]]||`Row ${i+2}`,status:existing?'Already completed':'Pending'});}
   table($('#queue'),queue);updateEtc(queue,durations);
@@ -156,18 +187,22 @@ $('#start').onclick=async()=>{
    try{
     await stage('Applying build settings');
     if(!columns.some(c=>row[c]?.trim()))throw Error('All three input columns are empty.');
+    if(landscapeEmbedded)landscapeHooks?.syncModeller?.(worker);
     worker.contentWindow.batchBridge.applySettings(batchSettings);
     const result=await worker.contentWindow.batchBridge.run(row,label=>clock.change(label),{saveMode});
-    await stage('Preparing output folder');const root=await folder.getDirectoryHandle('models',{create:true}),dir=await root.getDirectoryHandle(id,{create:true});
+    await stage('Preparing output folder');const root=await folder.getDirectoryHandle(landscapeEmbedded?'Protein_models':'models',{create:true});
+    const target=landscapeEmbedded?await landscapeModelFolder(root,row):{name:id,handle:await root.getDirectoryHandle(id,{create:true})},dir=target.handle;
     if(result.session)await saveSession(dir,result.session,stage);
     await stage('Saving model structure','Saving model.cif');await write(dir,'model.cif',result.model);
     if(result.bonds){await stage('Saving bond topology','Saving bonds.bin');await write(dir,'bonds.bin',result.bonds);}
-    const imageNames=snapshotImageNames(result.imageInfo);
+    const imageNames=landscapeEmbedded?{...snapshotImageNames(result.imageInfo),imageFile:'image.png',thumbnailFile:'thumbnail.png'}:snapshotImageNames(result.imageInfo);
     if(result.image){if(saveMode!=='minimal'){await stage('Saving model image',`Saving ${imageNames.imageFile}`);const blob=await (await fetch(result.image)).blob();await write(dir,imageNames.imageFile,blob);}await stage('Generating thumbnail',`Generating ${imageNames.thumbnailFile}`);const small=await thumbnail(result.image);await stage('Saving thumbnail',`Saving ${imageNames.thumbnailFile}`);await write(dir,imageNames.thumbnailFile,small);}
     const entry={id,name,row:saveMode==='minimal'?Object.fromEntries(columns.map(c=>[c,row[c]||''])):row,status:'completed',completedAt:new Date().toISOString(),scores:result.scores,proteinSources:result.proteinSources,residues:result.residues,...(saveMode==='minimal'?{membrane:result.membrane,atomKeys:result.atomKeys}:{settings:result.settings}),saveMode,hasImage:!!result.image,hasFullImage:!!result.image&&saveMode!=='minimal',...(result.image?{imageFile:saveMode==='minimal'?null:imageNames.imageFile,thumbnailFile:imageNames.thumbnailFile,membraneImagePositions:imageNames.positions,imageScale:imageNames.imageScale,transparentImage:result.imageInfo?.transparentBackground===true}: {})};
+    if(landscapeEmbedded){entry.folderName=target.name;entry.imageInfo=result.imageInfo;entry.inputs={description:row[columns[0]],pdb_ids:row[columns[1]],uniprot_ids:row[columns[2]]};await write(dir,'model-title.json',JSON.stringify({title:name}));}
     await stage('Saving result data','Saving result.json');await write(dir,'result.json',JSON.stringify(entry));
     manifest.entries=manifest.entries.filter(e=>e.id!==id);manifest.entries.push(compactEntry(entry));
     await stage('Saving batch manifest','Saving batch-manifest.json');await saveManifest();queue[i].status='Completed';
+    if(landscapeEmbedded)try{await landscapeHooks.onModelSaved?.();}catch(error){console.warn('Could not refresh landscape models',error);}
    }catch(e){
     queue[i].status='Failed: '+e.message;manifest.entries=manifest.entries.filter(x=>x.id!==id);manifest.entries.push({id,name,row,status:'failed',error:e.message,finishedAt:new Date().toISOString()});
     try{await stage('Saving failure details','Saving batch-manifest.json');await saveManifest();}catch(saveError){queue[i].status+=' (could not save failure: '+saveError.message+')';}
@@ -178,9 +213,9 @@ $('#start').onclick=async()=>{
   }
   if(stop)$('#run-etc').textContent='ETC unavailable: batch stopped.';
   $('#run-status').textContent=(stop?'Stopped after current row.':'Batch finished.')+` ${queue.filter(x=>x.status.startsWith('Failed')).length} failed.`;
-  $('#stage-status').textContent='Loading batch results…';await renderResults();$('#stage-status').textContent=stop?'Batch stopped.':'Batch complete.';
+  if(!landscapeEmbedded){$('#stage-status').textContent='Loading batch results…';await renderResults();}$('#stage-status').textContent=stop?'Batch stopped.':'Batch complete.';
  }catch(e){showError(e);$('#stage-status').textContent=`Batch could not continue: ${e.message}`;}
- finally{running=false;pauseRequested=false;wakePause();controls();}
+ finally{running=false;pauseRequested=false;wakePause();controls();if(landscapeEmbedded)landscapeHooks?.onFinish?.();}
 };
 const labels={constraint:'Constraint confidence',model:'Model confidence',local:'Local structure confidence',placement2:'Placement confidence (2 Å)',placement5:'Placement confidence (5 Å)'};
 function summary(values){const a=values.filter(Number.isFinite).sort((x,y)=>x-y);return {count:a.length,mean:a.length?a.reduce((x,y)=>x+y,0)/a.length:null,median:a.length?(a[Math.floor((a.length-1)/2)]+a[Math.floor(a.length/2)])/2:null};}
@@ -285,4 +320,14 @@ let landscapeResizeTimer;window.addEventListener('resize',()=>{if(galleryMode===
 $('#close-image').onclick=()=>$('#image-dialog').close();$('#image-dialog').addEventListener('close',()=>{if(imageUrl)URL.revokeObjectURL(imageUrl);imageUrl=null;$('#full-image').removeAttribute('src');});
 $('#model-select').onchange=async e=>{const entry=manifest.entries.find(x=>x.id===e.target.value);$('#viewer').hidden=!entry;$('#model-details').textContent='';if(!entry)return;try{$('#model-details').textContent=`Loading ${entry.name}…`;const root=await folder.getDirectoryHandle('models'),dir=await root.getDirectoryHandle(entry.id);if(!viewerReady){const frame=$('#viewer');frame.src='../index.html?batchViewer=1';viewerReady=new Promise((resolve,reject)=>{frame.onload=()=>setupFrame(frame,false).then(resolve,reject);frame.onerror=reject;});}await viewerReady;let session=null;if(entry.saveMode==='minimal'){const full=await readResultEntry(entry),model=await (await read(dir,'model.cif')).text(),bonds=await (await read(dir,'bonds.bin')).arrayBuffer();await $('#viewer').contentWindow.batchBridge.restoreMinimal(model,full,bonds);}else{session=await loadSession(dir);await $('#viewer').contentWindow.batchBridge.restore(session);}syncEmbeddedThemes();$('#model-details').textContent=[`Model: ${entry.name}`,`Completed: ${entry.completedAt}`,`Saved data: ${entry.saveMode==='minimal'?'Minimal':session.viewOnly?'3D viewer snapshot':'Full session'}`,...columns.map(c=>`${c}: ${entry.row[c]||'Not provided'}`),...Object.entries(labels).map(([k,label])=>`${label}: ${Number.isFinite(entry.scores?.[k]?.mean)?entry.scores[k].mean.toFixed(3):'Unavailable'}`)].join('\n');}catch(err){$('#model-details').textContent='Could not open model: '+err.message;}};
 
-if(location.protocol!=='file:')void restoreFolder();
+if(location.protocol!=='file:'&&!landscapeEmbedded)void restoreFolder();
+
+if(landscapeEmbedded){
+ window.StringScapeLandscapeBatch={
+  configure(hooks){landscapeHooks=hooks;$('#run-status').textContent='Ready to create or resume the session batch.';controls();requestAnimationFrame(()=>hooks.onHeight?.(document.documentElement.scrollHeight));},
+  setSavedCsv(text,name){if(running||landscapePreparing)return;try{rows=text?parseCSV(text):[];landscapeSavedQueue=!!text;$('#csv-status').textContent=text?`${name} — ${rows.length} rows loaded.`:'No batch CSV saved yet.';$('#run-status').textContent=text?`Ready to resume ${rows.length} rows from the saved CSV.`:'Ready to create the batch CSV.';table($('#queue'),rows.map((row,i)=>({row:i+2,input:row,status:'Pending'})));}catch(error){rows=[];landscapeSavedQueue=!!text;showError(error);}controls();},
+  setTheme(light){const theme=light?'light':'dark';if(document.documentElement.dataset.theme!==theme)document.documentElement.dataset.theme=theme;},
+  isRunning(){return running||landscapePreparing;}
+ };
+ new ResizeObserver(()=>landscapeHooks?.onHeight?.(document.documentElement.scrollHeight)).observe(document.body);
+}
