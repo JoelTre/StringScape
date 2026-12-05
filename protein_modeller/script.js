@@ -5413,7 +5413,14 @@
                 renderer.render(physicsScene,camera);
                 const membranes=[inferredMembrane,secondMembrane].map(geometry=>geometry?overviewMembraneYFraction(geometry.center,camera):null);
                 modelOverviewSnapshot=renderer.domElement.toDataURL('image/png');
-                modelOverviewSnapshotInfo={width:renderer.domElement.width,height:renderer.domElement.height,membranes,pixelsPerAngstrom:renderer.domElement.height*camera.zoom/(camera.top-camera.bottom),transparentBackground:options.transparent===true};
+                const membraneSides=[inferredMembrane,secondMembrane].map((geometry,index)=>{
+                    if(!geometry)return null;
+                    const projectedUp=cameraUp.dot(new THREE.Vector3(...geometry.normal));
+                    const names=index===0?membraneSideNames:{negative:'',positive:''};
+                    if(Math.abs(projectedUp)<0.1)return {top:null,bottom:null};
+                    return projectedUp>0 ? {top:names.positive||null,bottom:names.negative||null} : {top:names.negative||null,bottom:names.positive||null};
+                });
+                modelOverviewSnapshotInfo={width:renderer.domElement.width,height:renderer.domElement.height,membranes,membraneSides,pixelsPerAngstrom:renderer.domElement.height*camera.zoom/(camera.top-camera.bottom),transparentBackground:options.transparent===true};
                 window.dispatchEvent(new Event('model-overview-snapshot'));
             }catch(error){console.warn('Could not capture model overview image:',error);}
             finally{
