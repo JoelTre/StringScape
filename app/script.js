@@ -617,6 +617,7 @@ function drawChevronCanvasLabel(context, label, x, y) {
     let hoveredNode = null;
     let filterLegendBySelected = false;
     let isTooltipHovered = false;
+    let landscapeTooltipOwner = null;
     // Forward wheel events from the tooltip to the main canvas so zoom works while tooltip is hovered
     (function setupTooltipWheelForwarding() {
         try {
@@ -1264,7 +1265,7 @@ function drawChevronCanvasLabel(context, label, x, y) {
         const mode = document.getElementById('linkVisibilityMode')?.value || 'all';
         return active.filter(link => {
             const source = getLinkEndpointId(link.source), target = getLinkEndpointId(link.target);
-            if (!pathEdges.has(getLinkEdgeKey(link))) {
+            if (selection.size && !pathEdges.has(getLinkEdgeKey(link))) {
                 if (mode === 'from_selected' && !selection.has(source) && !selection.has(target)) return false;
                 if (mode === 'between_selected' && (!selection.has(source) || !selection.has(target))) return false;
             }
@@ -8431,7 +8432,7 @@ sys.modules['stringscape'] = _stringscape_module
     function getScoreLinkGreyColor(value) {
         //console.log("function getScoreLinkGreyColor()", value); <-- This function is called very frequently during network building, so I have commented out the console logs.
         const normalized = Math.max(0, Math.min(1, (value - 200) / 800));
-        const greyT = 0.18 + (1 - normalized) * 0.58;
+        const greyT = 0.18 + (currentUiMode === 'light' ? normalized : 1 - normalized) * 0.58;
         return d3.interpolateGreys(greyT);
     }
 
@@ -8507,6 +8508,7 @@ sys.modules['stringscape'] = _stringscape_module
         if (options.persist !== false) {
             localStorage.setItem(APP_THEME_STORAGE_KEY, currentColorTheme);
             localStorage.setItem(APP_MODE_STORAGE_KEY, currentUiMode);
+            if (selectionTargetMode === 'links') refreshLegendForCurrentViewOnly();
         }
         if (options.smooth !== false) smoothThemeRedraw();
     }
@@ -10560,6 +10562,7 @@ self.onmessage = async (event) => {
         const molecularFunction = 'Molecular Function (Gene Ontology)';
         const localCluster = 'Local Network Cluster (STRING)';
         return getEnrichmentColorVariableDefinitions.definitions = {
+            'Cellular location': { category: cellularComponent, singleLocation: true },
             'Complexes (Gene Ontology)': { category: cellularComponent, filter: description => /\bcomplex$/i.test(description) },
             'Non-complex Cellular Component (Gene Ontology)': { category: cellularComponent, filter: description => !/\bcomplex$/i.test(description) },
             'Local Network Cluster (STRING)': { category: localCluster },
@@ -11018,6 +11021,34 @@ self.onmessage = async (event) => {
         ]);
     }
 
+    function getNetworkLabelMemberships(node, mode, speciesPresenceMap = null) {
+        if (mode === 'local_cluster') return Object.values(accessoryVariableValues)
+            .flatMap(values => String(values['Specific Local Network Cluster (STRING)']?.get(node.id) || '').split(';'))
+            .map(value => value.trim()).filter(Boolean);
+        if (mode === 'collection') return getNodeCollectionMemberships(node.id);
+        if (mode === 'complex_pdbs') return getComplexPdbMemberships(node.id);
+        if (mode.startsWith('var::')) {
+            const selection = getCustomVariableSelection(mode);
+            const terms = String(getCustomVariableValue(node, mode) ?? '').split(';').map(value => value.trim()).filter(Boolean);
+            return selection?.childMode ? terms.filter(value => value === selection.childMode) : terms;
+        }
+        if (mode === 'species') return [Array.from(getSpeciesPresenceForNode(node, speciesPresenceMap)).sort().join(' & ')];
+        if (mode === 'complex_pdbs_combined') return [getCombinedPdbGroup(node.id)];
+        const key = getClusterVariableKey(node, mode);
+        return key ? [key.slice(key.indexOf('::') + 2)] : [];
+    }
+
+    function selectNetworkLabel(label) {
+        const mode = document.getElementById('networkLabelVariable').value;
+        if (mode === 'local_cluster') {
+            selectLocalNetworkCluster(label.text, getLocalNetworkClusterMembers(label.text), 'Human');
+        } else {
+            const speciesPresenceMap = mode === 'species' ? getSpeciesPresenceMap(nodes) : null;
+            const members = nodes.filter(node => getNetworkLabelMemberships(node, mode, speciesPresenceMap).includes(label.text));
+            selectNodes(members, false, `Network label: ${label.text}`, null, false, { undoOnly: true });
+        }
+    }
+
     function drawNetworkLabels(renderCtx, targetNodes) {
         if (!document.getElementById('networkLabelShow')?.checked || nodeVisibilityToggle !== 'show') return;
         const nodeLabelsEnabled = nodeLabelToggle === 'show' || targetNodes.some(n => n._ssLabelVisible === 'show');
@@ -11025,16 +11056,15 @@ self.onmessage = async (event) => {
         const fade = nodeLabelsEnabled ? 1 - Math.max(0, Math.min(1, (k - 1) / 0.3)) : 1;
         const alpha = fade * getNetworkLabelBuildAlpha() * 0.8;
         if (alpha <= 0) return;
-        const variable = 'Specific Local Network Cluster (STRING)';
-        const sources = Object.values(accessoryVariableValues).map(values => values[variable]).filter(Boolean);
-        if (!sources.length) return;
+        const variable = document.getElementById('networkLabelVariable')?.value || 'local_cluster';
+        const speciesPresenceMap = variable === 'species' ? getSpeciesPresenceMap(targetNodes) : null;
         const matrix = renderCtx.getTransform();
         renderCtx.save();
         renderCtx.setTransform(1, 0, 0, 1, 0, 0);
         const labels = layoutNetworkLabels(renderCtx, targetNodes,
             n => [matrix.a * n.x + matrix.c * n.y + matrix.e, matrix.b * n.x + matrix.d * n.y + matrix.f],
             renderCtx.canvas, {
-                memberships: n => sources.flatMap(values => String(values.get(n.id) || '').split('; ').map(term => term.trim())),
+                memberships: n => getNetworkLabelMemberships(n, variable, speciesPresenceMap),
                 balance: Number(document.getElementById('networkLabelPriority').value),
                 size: Number(document.getElementById('networkLabelSize').value),
                 countSize: 1
@@ -11259,15 +11289,21 @@ self.onmessage = async (event) => {
         });
 
         // Draw Nodes
+        const exportColorMode = document.getElementById('colorMode')?.value || 'layer';
+        const exportBorderMode = document.getElementById('nodeBorderColorMode')?.value || 'same_as_color';
+        const exportTimeMs = Date.now();
         drawNodes.forEach(n => {
+            const nodeColor = exportColorMode === 'collection' ? getCollectionColorForNode(n.id, exportTimeMs)
+                : isEnrichmentCategoryColorMode(exportColorMode) ? getEnrichmentCategoryColorForNode(n.id, exportColorMode, exportTimeMs)
+                : exportColorMode === 'complex_pdbs' ? getComplexPdbColorForNode(n.id, exportTimeMs) : n.col;
             const isPath = pathNodes.has(n.id);
             const isHigh = isSearching && effectiveSelection.has(n.id);
             octx.globalAlpha = (isHigh || isPath) ? 1 : (isSearching ? 0.1 : 1);
             octx.beginPath(); 
             octx.arc(n.x, n.y, n.r, 0, 2 * Math.PI); 
-            octx.fillStyle = n.col; 
+            octx.fillStyle = nodeColor;
             octx.fill();
-            octx.strokeStyle = isPath ? '#ff4444' : (n.borderCol || d3.color(n.col).brighter(1)); 
+            octx.strokeStyle = isPath ? '#ff4444' : getRenderedNodeBorderColor(n, nodeColor, exportColorMode, exportBorderMode); 
             octx.lineWidth = isPath ? 4 : (n.borderWidth ?? 1); 
             octx.stroke();
         });
@@ -11281,7 +11317,7 @@ self.onmessage = async (event) => {
             octx.font = `bold 5px Arial`;
             octx.textAlign = 'center';
             octx.textBaseline = 'middle';
-            octx.fillStyle = '#ffffff';
+            octx.fillStyle = currentUiMode === 'light' ? '#172033' : '#ffffff';
             octx.shadowColor = screenBg;
             octx.shadowBlur = 8;
             drawNodes.forEach(n => {
@@ -12401,7 +12437,7 @@ fn computeMain(@builtin(global_invocation_id) gid: vec3<u32>) {
     function createSoftCanvasBoundaryForce() {
         let targetNodes = [];
         const force = () => {
-            const drift = Math.max(100, +document.getElementById('driftSlider')?.value || 8000);
+            const drift = Math.max(100, +document.getElementById('driftSlider')?.value || 8900);
             const margin = Math.min(400, Math.max(120, drift * 0.15));
             const innerRadius = Math.max(0, drift - margin);
             const strength = 2.5;
@@ -12428,7 +12464,7 @@ fn computeMain(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     function enforceCircularDriftLimit(targetNodes) {
-        const drift = Math.max(100, +document.getElementById('driftSlider')?.value || 8000);
+        const drift = Math.max(100, +document.getElementById('driftSlider')?.value || 8900);
         const centerX = window.innerWidth / 2;
         const centerY = window.innerHeight / 2;
         let changed = false;
@@ -13041,6 +13077,16 @@ fn computeMain(@builtin(global_invocation_id) gid: vec3<u32>) {
                 ? current : 'same_as_color';
         }
         if (sizeSelect && !sizeSelect.value) sizeSelect.value = 'none';
+    }
+
+    // Cached borderCol is computed when styles change; cycling fills are resolved
+    // at draw time, so a matching border must use the same current fill colour.
+    function getRenderedNodeBorderColor(node, nodeColor, colorMode, borderMode) {
+        const cycling = colorMode === 'collection' || colorMode === 'complex_pdbs' || isEnrichmentCategoryColorMode(colorMode);
+        if (cycling && (borderMode === 'same_as_color' || borderMode === colorMode)) {
+            return d3.color(nodeColor)?.brighter(0.8) || '#ffffff';
+        }
+        return node.borderCol || d3.color(nodeColor)?.brighter(1) || '#ffffff';
     }
 
     function getNodeBorderColor(node, key, innerColor, proteinSizeSource, ranges, comparisonContext = null) {
@@ -16231,7 +16277,7 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
         if (sessionProteinModels.length) {
             const heading=document.createElement('span'); heading.className='uploaded-file-group-heading'; heading.textContent='Protein models'; itemsWrap.appendChild(heading);
             for (const model of sessionProteinModels) {
-                const button=document.createElement('button'); button.type='button'; button.className='uploaded-file-chip'; button.textContent=model.name; button.title='Open protein model';
+                const button=document.createElement('button'); button.type='button'; button.className='uploaded-file-chip'; button.textContent=model.displayName||model.name; button.title=`Open protein model: ${model.displayName||model.name}`;
                 button.onclick=()=>void openSessionProteinModel(model.name).catch(error=>alert(`Could not open protein model: ${error.message}`)); itemsWrap.appendChild(button);
             }
         }
@@ -16571,10 +16617,38 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
         return resolved;
     }
 
+    let cellularNeighbourCache = new Map();
+    function refreshCellularNeighbourSuggestions() {
+        const visibleLinks = aiGetToolLinks('visible');
+        const signature = visibleLinks.map(link => {
+            const a = String(getLinkEndpointId(link.source)), b = String(getLinkEndpointId(link.target));
+            return a < b ? `${a}\u0000${b}` : `${b}\u0000${a}`;
+        }).sort().join('\u0001');
+        let changed = false;
+        for (const [fileName, variables] of Object.entries(accessoryVariableValues || {})) {
+            const raw = variables['Cellular location'];
+            if (!(raw instanceof Map)) continue;
+            const cached = cellularNeighbourCache.get(fileName);
+            if (cached && cached.raw === raw && cached.signature === signature) continue;
+            const suggestions = CellularLocation.suggest(raw, visibleLinks);
+            const previous = cached && JSON.stringify([...cached.suggestions]);
+            cellularNeighbourCache.set(fileName, { raw, signature, suggestions });
+            if (!cached || previous !== JSON.stringify([...suggestions])) changed = true;
+        }
+        return changed;
+    }
+    function getCellularLocationDisplay(nodeId, fileName) {
+        const raw = accessoryVariableValues[fileName]?.['Cellular location']?.get(nodeId);
+        if (raw && raw !== 'N/A') return raw;
+        const suggestion = cellularNeighbourCache.get(fileName)?.suggestions.get(nodeId);
+        return suggestion?.location ? `Unclear; ${suggestion.location}` : 'Unclear';
+    }
+
     function getCustomVariableValue(node, mode) {
         if (customColourDebugContext) customColourDebugContext.lookups++;
         const selection = getCustomVariableSelection(mode);
         if (!selection || !node) return undefined;
+        if (selection.cfg.variable === 'Cellular location') return getCellularLocationDisplay(node.id, selection.cfg.fileName);
         return accessoryVariableValues[selection.cfg.fileName]?.[selection.valueField]?.get(node.id);
     }
 
@@ -16706,6 +16780,7 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
     }
 
     function rebuildAccessoryVariableValueIndexes() {
+        cellularNeighbourCache.clear();
         complexPdbColorStateDirty = true;
         enrichmentCategoryColorScales.clear();
         const resolveNodeId = buildAccessoryNodeIdResolver();
@@ -16738,8 +16813,22 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
                         if (!memberships.has(nodeId)) memberships.set(nodeId, new Set());
                         memberships.get(nodeId).add(label);
                     });
-                    valuesByVariable[variable] = new Map(Array.from(memberships,
-                        ([nodeId, terms]) => [nodeId, Array.from(terms).sort().join('; ')]));
+                    if (getEnrichmentColorVariableDefinitions()[variable].singleLocation) {
+                        const locationRecords = new Map();
+                        (data.rows || []).forEach(row => {
+                            const category = String(row[headerByName.get('category')] || '').trim().toLowerCase();
+                            if (category !== 'cellular component (gene ontology)' && category !== 'subcellular localization (compartments)') return;
+                            const nodeId = idHeader ? resolveNodeId(row[idHeader]) : null;
+                            if (!nodeId) return;
+                            if (!locationRecords.has(nodeId)) locationRecords.set(nodeId, { go: [], compartments: [] });
+                            const target = category === 'cellular component (gene ontology)' ? 'go' : 'compartments';
+                            locationRecords.get(nodeId)[target].push({ term: row[headerByName.get('term')], description: row[headerByName.get('description')] });
+                        });
+                        valuesByVariable[variable] = new Map(Array.from(locationRecords, ([nodeId, records]) => [nodeId, CellularLocation.choose(records.go, { compartments: records.compartments, taxonId: (fileName.match(/^(\d+)\.protein\.enrichment\.terms\./i) || [])[1] })]));
+                    } else {
+                        valuesByVariable[variable] = new Map(Array.from(memberships,
+                            ([nodeId, terms]) => [nodeId, Array.from(terms).sort().join('; ')]));
+                    }
                 });
             }
             accessoryVariableValues[fileName] = valuesByVariable;
@@ -16833,6 +16922,12 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
             });
             select.appendChild(group);
         }
+        // Keep location options beside Collection in both the native select and
+        // the grouped custom menu, while retaining their source-specific values.
+        const collectionOption = Array.from(select.options).find(option => option.value === 'collection');
+        let insertAfter = collectionOption;
+        Array.from(select.options).filter(option => getCustomVariableSelection(option.value)?.cfg.variable === 'Cellular location')
+            .forEach(option => { insertAfter?.after(option); insertAfter = option; });
 
         syncNodeVariableOptions();
 
@@ -16847,6 +16942,7 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
 
         syncColorModeSelects(select.value);
         syncClusterVariableOptions();
+        syncNetworkLabelVariableOptions();
         syncComparisonControls();
 
         updateNodeLabelFieldOptions();
@@ -16900,6 +16996,28 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
             } else select.appendChild(copies[0]);
         });
         select.value = Array.from(select.options).some(option => option.value === previous) ? previous : 'same_as_color';
+    }
+
+    function syncNetworkLabelVariableOptions() {
+        const source = document.getElementById('colorMode');
+        const select = document.getElementById('networkLabelVariable');
+        if (!source || !select) return;
+        const previous = select.value || 'local_cluster';
+        const defaultOption = new Option('Specific Local Network Cluster (STRING) (default)', 'local_cluster');
+        defaultOption.dataset.menuGroup = 'Categorical';
+        select.replaceChildren(defaultOption);
+        const categorical = new Set(['paralogues', 'collection', 'characterization', 'localization',
+            'biological_process', 'complex_pdbs', 'complex_pdbs_combined', 'species', 'chromosome', 'strand']);
+        Array.from(source.options).forEach(option => {
+            if (option.hidden || option.style.display === 'none' || (option.parentElement.tagName === 'OPTGROUP' && option.parentElement.hidden)) return;
+            const selection = getCustomVariableSelection(option.value);
+            const type = selection?.childMode ? (selection.cfg.splitChildren?.[selection.childMode]?.type || selection.cfg.type) : selection?.cfg.type;
+            if (selection?.cfg.variable === 'Specific Local Network Cluster (STRING)' && !selection.childMode) return;
+            if (categorical.has(option.value) || option.dataset.menuGroup === 'Categorical' || option.dataset.variableType === 'categorical' || type?.startsWith('Categorical')) {
+                select.appendChild(option.cloneNode(true));
+            }
+        });
+        select.value = Array.from(select.options).some(option => option.value === previous) ? previous : 'local_cluster';
     }
 
     function getClusterVariableMode() {
@@ -20039,6 +20157,48 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
         const selectedIds = Array.isArray(nodeId) ? nodeId : [nodeId];
         const multiple = selectedIds.length > 1;
         const { records, common } = getCommonProteinEnrichment(selectedIds);
+        if (!multiple) {
+            refreshCellularNeighbourSuggestions();
+            const byFile = new Map(Object.keys(accessoryDataFiles || {})
+                .filter(fileName => /\.protein\.enrichment\.terms\./i.test(fileName))
+                .map(fileName => [fileName, { go: [], compartments: [] }]));
+            records.filter(row => /\.protein\.enrichment\.terms\./i.test(row.fileName)).forEach(row => {
+                if (!byFile.has(row.fileName)) byFile.set(row.fileName, { go: [], compartments: [] });
+                const category = row.category.toLowerCase();
+                if (category === 'cellular component (gene ontology)') byFile.get(row.fileName).go.push(row);
+                if (category === 'subcellular localization (compartments)') byFile.get(row.fileName).compartments.push(row);
+            });
+            byFile.forEach((rows, fileName) => {
+                const taxonId = (fileName.match(/^(\d+)\.protein\.enrichment\.terms\./i) || [])[1];
+                const result = CellularLocation.explain(rows.go, { taxonId, compartments: rows.compartments });
+                const assigned = accessoryVariableValues[fileName]?.['Cellular location']?.get(selectedIds[0]);
+                if (!assigned || assigned === 'N/A') {
+                    const suggestion = cellularNeighbourCache.get(fileName)?.suggestions.get(selectedIds[0]);
+                    result.label = suggestion?.location ? `Unclear; ${suggestion.location}` : 'Unclear';
+                    result.locations = suggestion?.location ? ['Unclear', suggestion.location] : ['Unclear'];
+                    result.rules.push(suggestion?.location
+                        ? `Neighbour suggestion: ${suggestion.count} of ${suggestion.total} linked neighbours with assigned locations include ${suggestion.location}; this is a strict majority. Suggested locations do not vote.`
+                        : `No unique strict majority among ${suggestion?.total || 0} linked neighbours with assigned locations${suggestion?.counts?.length ? ` (${suggestion.counts.map(([location, count]) => `${location}: ${count}`).join(', ')})` : ''}; suggested locations do not vote.`);
+                }
+                const card = document.createElement('section');
+                card.className = 'protein-enrichment-card cellular-location-summary';
+                const heading = document.createElement('h4');
+                heading.textContent = 'Cellular location colour';
+                card.appendChild(heading);
+                const addLine = (title, value) => {
+                    const line = document.createElement('p');
+                    const strong = document.createElement('strong');
+                    strong.textContent = `${title}: `;
+                    line.append(strong, document.createTextNode(value));
+                    card.appendChild(line);
+                };
+                addLine(result.locations.length > 1 ? 'Assigned locations' : 'Assigned label', result.label);
+                addLine('Based on', result.terms.map(term => `${term.description} (${term.id})`).join('; ') || 'No eligible location terms');
+                addLine('Display rule', result.rules.join(' '));
+                if (byFile.size > 1) addLine('Source', fileName);
+                body.appendChild(card);
+            });
+        }
         if (!records.length && !multiple) {
             const empty = document.createElement('p');
             empty.textContent = 'No enrichment terms available for this protein. Load a protein.enrichment.terms file to view its annotations.';
@@ -21120,9 +21280,14 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
         proteinInfoBoxOpen = true;
         refreshProteinInfoPanel();
         const selectedId = getProteinInfoSelectedId();
-        if (selectedId !== null && selectedId !== undefined) {
+        const selectedIds = Array.from(getEffectiveSelectedNodesSet() || []);
+        if (currentViewId === 'Cell landscape') {
+            window.StringScapeCellLandscape?.focusNodes(selectedIds, 'primary');
+        } else if (selectedId !== null && selectedId !== undefined) {
             zoomToProteinNode(selectedId);
         }
+        if (splitViewOpen && secondaryViewId === 'Cell landscape' && (currentViewId === 'Cell landscape' || selectedId == null))
+            window.StringScapeCellLandscape?.focusNodes(selectedIds, 'secondary');
     }
 
     function closeProteinInfoBox() {
@@ -21175,6 +21340,12 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
     }
 
     function zoomToProteinNode(nodeId) {
+        if (currentViewId === 'Cell landscape') {
+            window.StringScapeCellLandscape?.focusNodes([nodeId], 'primary');
+            if (splitViewOpen && secondaryViewId === 'Cell landscape') window.StringScapeCellLandscape?.focusNodes([nodeId], 'secondary');
+            return;
+        }
+        if (splitViewOpen && secondaryViewId === 'Cell landscape') window.StringScapeCellLandscape?.focusNodes([nodeId], 'secondary');
         if (proteinInfoZoomHotkeyState) {
             proteinInfoZoomHotkeyState.invalidated = true;
         }
@@ -22433,7 +22604,8 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
             || currentViewId === 'Venn Diagram'
             || currentViewId === 'histogram'
             || currentViewId === 'pie_chart'
-            || currentViewId === 'Embeddings';
+            || currentViewId === 'Embeddings'
+            || currentViewId === 'Cell landscape';
         return graphViewUsesFullNetwork ? links : (activeSubData?.links || []);
     }
 
@@ -23408,17 +23580,26 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
         if (directory) try {
             const root=await directory.getDirectoryHandle('Protein_models');
             for await (const [name, handle] of root.entries()) if (handle.kind==='directory') {
-                try { await handle.getFileHandle('result.json'); await handle.getFileHandle('session.json'); }
+                let resultFile;
+                try { resultFile=await handle.getFileHandle('result.json'); await handle.getFileHandle('session.json'); }
                 catch(error) { if(error.name==='NotFoundError') continue; throw error; }
                 let title=null;
                 try { const file=await (await handle.getFileHandle('model-title.json')).getFile(); const data=JSON.parse(await file.text()); if(typeof data.title==='string')title=data.title; }
                 catch(error) { if(error.name!=='NotFoundError') console.warn('Could not read protein model title',error); }
-                models.push({name,handle,title});
+                let displayName=name;
+                if (/^[a-f0-9]{64}$/i.test(name)) try {
+                    const result=JSON.parse(await (await resultFile.getFile()).text());
+                    const references=result.inputs?.pdb_ids || result.row?.['Reference PDB IDs'] || '';
+                    const pdb=String(references).split(/[\s,;]+/).find(value=>/^[0-9][a-z0-9]{3}$/i.test(value));
+                    if(pdb)displayName=pdb.toUpperCase();
+                } catch(error) { console.warn('Could not read protein model reference',error); }
+                models.push({name,handle,title,displayName});
             }
         } catch(error) { if(error.name!=='NotFoundError') console.warn('Could not list protein models',error); }
         if (directory!==openedSessionDirectory) return;
         sessionProteinModels=models.sort((a,b)=>a.name.localeCompare(b.name)); renderOpenFilesList();
         window.StringScapeCellLandscape?.setModels(sessionProteinModels);
+        window.StringScapeCellLandscape?.refreshBatch();
     }
 
     async function openSessionProteinModel(name, pane = 'primary') {
@@ -23438,7 +23619,123 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
         return {status:'success',name,message:'Protein model loaded in the modeller view.'};
     }
 
+    function getLandscapeNodeLocations(node) {
+        const taxon = String(node.id).match(/^(\d+)\./)?.[1];
+        const files = Object.keys(accessoryVariableValues || {}).filter(name => accessoryVariableValues[name]?.['Cellular location'] instanceof Map);
+        const matching = files.find(name => taxon && name.startsWith(`${taxon}.`)) || files.find(name => accessoryVariableValues[name]['Cellular location'].has(node.id));
+        const value = matching ? getCellularLocationDisplay(node.id, matching) : 'Unclear';
+        return value.split('; ').filter(label => label && label !== 'Unclear' && label !== 'N/A');
+    }
+    function matchLandscapeModelProteins(result) {
+        const normalize = value => String(value || '').trim().toUpperCase().replace(/^AF[-_]/, '').replace(/[-_]F\d+$/, '');
+        const wanted = new Set([...(result.proteinSources?.chains || []).flatMap(chain => (chain.sources || []).map(source => source.accession)),
+            ...(result.residues || []).map(residue => residue.predictionAccession)].map(normalize).filter(Boolean));
+        return nodes.filter(node => [node.id, getPreferredUniProtAliasForProtein(node.id), ...(aliasData.get(node.id) || []).map(entry => entry.alias)]
+            .some(alias => wanted.has(normalize(alias))));
+    }
+    const LANDSCAPE_BATCH_CSV = 'One_representative_PDB_ID_per_complex.csv';
+    let landscapeBatchOwner = null, landscapeBatchDirectory = null;
+    async function inspectLandscapeBatchCsv() {
+        if(openedSessionDirectory){
+            try { const file=await (await openedSessionDirectory.getFileHandle(LANDSCAPE_BATCH_CSV)).getFile();return {name:LANDSCAPE_BATCH_CSV,csv:await file.text()}; }
+            catch(error){if(error.name!=='NotFoundError')throw error;}
+        }
+        const entry=Object.entries(uploadedAccessoryFiles || {}).find(([name])=>name.toLowerCase()===LANDSCAPE_BATCH_CSV.toLowerCase());
+        return entry?{name:LANDSCAPE_BATCH_CSV,csv:entry[1]}:null;
+    }
+    async function prepareLandscapeBatch(validateCsv, owner) {
+        if(landscapeBatchOwner!==null)throw Error('A Cell landscape batch is already running.');
+        landscapeBatchOwner=owner;
+        try {
+        // Invoke the picker directly from the Start button's user gesture.
+        let directory=openedSessionDirectory;
+        if(!directory){
+            if(!window.showDirectoryPicker)throw Error('Choose a writable session folder in a browser that supports folder access.');
+            directory=await window.showDirectoryPicker({mode:'readwrite'});
+            if(!directory){landscapeBatchOwner=null;return null;}
+            openedSessionDirectory=directory;activeSessionFolderName=directory.name;window.activeSessionFolderName=directory.name;
+        }
+        if(!await ensureFolderPermission(directory,'readwrite'))throw Error('Write access to the session folder was not granted.');
+        landscapeBatchDirectory=directory;
+        let existing;
+        try {const file=await (await directory.getFileHandle(LANDSCAPE_BATCH_CSV)).getFile();existing=await file.text();}
+        catch(error){if(error.name!=='NotFoundError')throw error;}
+        if(existing!==undefined)return {folder:directory,name:LANDSCAPE_BATCH_CSV,csv:existing};
+        const imported=Object.entries(uploadedAccessoryFiles || {}).find(([name])=>name.toLowerCase()===LANDSCAPE_BATCH_CSV.toLowerCase());
+        const generated=imported?{csv:imported[1],rowCount:null}:await createStructuresBatchCsv('One_representative_PDB_ID_per_complex');
+        if(generated.rowCount===0)throw Error('No structures are available to create the batch CSV.');
+        if(typeof validateCsv==='function' && !validateCsv(generated.csv).length)throw Error('The batch CSV has no rows to build.');
+        const file=await directory.getFileHandle(LANDSCAPE_BATCH_CSV,{create:true});const stream=await file.createWritable();
+        try{await stream.write(generated.csv);await stream.close();}catch(error){await stream.abort();throw error;}
+        return {folder:directory,name:LANDSCAPE_BATCH_CSV,csv:generated.csv};
+        } catch(error) { if(landscapeBatchOwner===owner){landscapeBatchOwner=null;landscapeBatchDirectory=null;} throw error; }
+    }
+
+    function selectLandscapeNode(id, pane='primary') {
+        const node=nodeMap.get(id) || nodes.find(item=>item.id===id);
+        if(!node)return;
+        setSelectionTargetMode('nodes');
+        if(pane==='secondary') {
+            applySecondaryNodeSelection(node, 'Cell landscape node');
+        } else {
+            if(isAdditiveMode || isSubtractMode || isIntersectMode)
+                applySearchLogic([node], 'Cell landscape node', null, aiSelectionHistoryMeta([id]));
+            else selectNodes([node], false, 'Cell landscape node', null, false, {actor:'Human'});
+            draw();
+        }
+    }
+    function clearLandscapeSelection(pane='primary') {
+        setSelectionTargetMode('nodes');
+        // The secondary view operates on the shared selection even when the
+        // primary view is a selected-node subnetwork or embeddings view.
+        const previousIntent=embeddingSelectionClearIntent;
+        if(pane==='secondary') embeddingSelectionClearIntent=true;
+        try { deselectNodes({actor:'Human'}); }
+        finally { embeddingSelectionClearIntent=previousIntent; }
+        if(pane==='secondary') {
+            selectedNodes.clear();
+            selectedNodesDraft=new Set();
+            secondaryProteinZoomPreviousTransform=null;
+            refreshInfoBoxFromSelection();updateViewMenu();
+        }
+        draw();
+    }
+
     window.StringScapeCellLandscape?.setActions({
+        inspectBatchCsv: inspectLandscapeBatchCsv,
+        prepareBatch: prepareLandscapeBatch,
+        async batchModelSaved() { if(openedSessionDirectory===landscapeBatchDirectory)await refreshSessionProteinModels(); },
+        batchFinished(owner) { if(landscapeBatchOwner===owner){landscapeBatchOwner=null;landscapeBatchDirectory=null;} },
+        getTheme() { return currentUiMode; },
+        syncBatchModeller(frame) { syncEmbeddedModeller(frame); },
+        getData() {
+            refreshCellularNeighbourSuggestions();
+            return {taxa: getUploadedInteractionTaxa(), nodes: nodes.map(node => ({id:node.id, name:getPreferredProteinName(node.id) || node.id,
+                locations:getLandscapeNodeLocations(node), color:node.col || '#6fa8dc'}))};
+        },
+        modelLocations(result) {
+            const members=matchLandscapeModelProteins(result);
+            return [...new Set(members.flatMap(node => getLandscapeNodeLocations(node).map(CellLandscapeGeometry.classify).filter(Boolean)))];
+        },
+        getNodeVisuals() {
+            const selected=getEffectiveSelectedNodesSet(), mode=document.getElementById('colorMode')?.value || 'layer';
+            const borderMode=document.getElementById('nodeBorderColorMode')?.value || 'same_as_color', now=Date.now();
+            const glow=Number(document.getElementById('glowSlider')?.value)||0;
+            return id=>{
+                const node=nodeMap.get(id);if(!node)return null;
+                const color=mode==='collection'?getCollectionColorForNode(id,now):isEnrichmentCategoryColorMode(mode)?getEnrichmentCategoryColorForNode(id,mode,now):mode==='complex_pdbs'?getComplexPdbColorForNode(id,now):(node.col||'#4caf50');
+                return {color:String(color),border:String(getRenderedNodeBorderColor(node,color,mode,borderMode)),
+                    borderRatio:Math.max(0,Math.min(.8,(node.borderWidth||0)/Math.max(1,node.r||5))),
+                    glow:node._ssGlow??glow,alpha:selected.size && !selected.has(id) ? 0.08 : 1,
+                    visible:(nodeVisibilityToggle==='show'||node._ssVisible==='show')&&node._ssVisible!=='hide',
+                    label:(nodeLabelToggle==='show'||node._ssLabelVisible==='show')&&node._ssLabelVisible!=='hide'?getNodeLabelText(node):''};
+            };
+        },
+        showNodeTooltip(id, x, y, pane) { const node=nodeMap.get(id); if(node){hoveredNode=null;isTooltipHovered=false;landscapeTooltipOwner=pane;showNodeHoverTooltip(node,{x,y});} },
+        hideNodeTooltip(pane) { if(landscapeTooltipOwner!==pane)return;landscapeTooltipOwner=null;isTooltipHovered=false;hideNodeHoverTooltip(); },
+        isNodeTooltipHovered(pane) { return landscapeTooltipOwner===pane && isTooltipHovered; },
+        selectNode(id, pane) { selectLandscapeNode(id, pane); },
+        clearSelection(pane) { clearLandscapeSelection(pane); },
         async openModel(model,pane){await openSessionProteinModel(model.name,pane);},
         async selectProteins(model) {
             const file=await (await model.handle.getFileHandle('result.json')).getFile();
@@ -23877,7 +24174,7 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
         dialog.showModal();
     }
 
-    async function downloadStructuresBatchCsv(name) {
+    async function createStructuresBatchCsv(name) {
         const entries = getProteinComplexStructureEntries();
         const byId = new Map(entries.map(entry => [entry.pdbId, entry]));
         const accessions = nodeIds => Array.from(new Set(nodeIds.map(getPreferredUniProtAliasForProtein).filter(Boolean)));
@@ -23913,6 +24210,11 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
         const csvCell = value => `"${String(value).replace(/"/g, '""')}"`;
         const headers = ['What do you want a model of?', 'Reference PDB IDs', 'AlphaFold IDs, UniProt IDs, or PDB IDs'];
         const csv = [headers, ...rows].map(row => row.map(csvCell).join(',')).join('\r\n') + '\r\n';
+        return {csv, rowCount:rows.length};
+    }
+
+    async function downloadStructuresBatchCsv(name) {
+        const {csv} = await createStructuresBatchCsv(name);
         const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
         const link = document.createElement('a');
         link.href = url;
@@ -25067,13 +25369,29 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
         const variables = mode === 'compare'
             ? [comparisonVariables.nodes.a, comparisonVariables.nodes.b].filter(Boolean)
             : [mode];
-        return variables.map(variable => {
+        return variables.filter(variable => getCustomVariableSelection(variable)?.cfg.variable !== 'Cellular location').map(variable => {
             const value = valueFor(variable);
             return [labelFor(variable), value == null || String(value).trim() === '' || (typeof value === 'number' && !Number.isFinite(value)) ? 'N/A' : String(value)];
         });
     }
 
-    function showNodeHoverTooltip(node) {
+    function getNodeHoverCellularLocation(node) {
+        const active = getCustomVariableSelection(document.getElementById('colorMode')?.value);
+        const sources = Object.entries(accessoryVariableValues || {}).filter(([, values]) => values['Cellular location'] instanceof Map);
+        if (!sources.length) return 'N/A';
+        refreshCellularNeighbourSuggestions();
+        let fileName = active?.cfg.variable === 'Cellular location' ? active.cfg.fileName : null;
+        if (!fileName) {
+            const taxon = String(node.id || '').match(/^(\d+)\./)?.[1];
+            fileName = sources.find(([name, values]) => values['Cellular location'].has(node.id) && (!taxon || name.startsWith(`${taxon}.`)))?.[0]
+                || sources.find(([name]) => taxon && name.startsWith(`${taxon}.`))?.[0]
+                || sources.find(([, values]) => values['Cellular location'].has(node.id))?.[0]
+                || (sources.length === 1 ? sources[0][0] : null);
+        }
+        return fileName ? getCellularLocationDisplay(node.id, fileName) : 'N/A';
+    }
+
+    function showNodeHoverTooltip(node, pointer = null) {
         if (!node) return;
         const tooltip = document.getElementById('node-hover-tooltip');
         if (!tooltip) return;
@@ -25084,8 +25402,7 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
         pendingNodeHoverTooltipId = null;
 
         const colorRows = getNodeHoverColorRows(node);
-        const locationSource = resolveBuiltInColorSource('localization', [node]);
-        const locationText = escapeHtml(getBuiltInColorValueFromSource(node.id, 'localization', locationSource) || 'Unknown');
+        const locationText = escapeHtml(getNodeHoverCellularLocation(node));
         
         // Retrieve and truncate the annotation to 30 words
         let annotation = getProteinInfoAnnotation(node.id) || 'Unknown';
@@ -25099,7 +25416,7 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
 
         tooltip.innerHTML = `
             <div style="font-size:14px; font-weight:700; margin-bottom:10px; line-height:1.2;">${escapeHtml(heading)}</div>
-            <div style="line-height:1.3;">Localization: ${locationText}</div>
+            <div style="line-height:1.3;">Cellular location: ${locationText}</div>
             <div style="line-height:1.3;">Annotation: ${annotationText}</div>
             ${colorRows.map(([label, value]) => `<div style="line-height:1.3;">${escapeHtml(label)}: ${escapeHtml(value)}</div>`).join('')}
         `;
@@ -25110,13 +25427,17 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
         const [x, y] = tooltipTransform.apply([node.x, node.y]);
         const offsetX = 14;
         const offsetY = -25;
-        tooltip.style.transform = `translate(${tooltipRect.left + x + offsetX}px, ${tooltipRect.top + y + offsetY}px)`;
+        const tooltipX = pointer ? pointer.x : tooltipRect.left + x;
+        const tooltipY = pointer ? pointer.y : tooltipRect.top + y;
+        tooltip.style.transform = `translate(${tooltipX + offsetX}px, ${tooltipY + offsetY}px)`;
         tooltip.style.visibility = 'visible';
         tooltip.style.opacity = '1';
         tooltip.style.pointerEvents = 'auto';
     }
 
     function hideNodeHoverTooltip() {
+        // Network redraws and mouseleave timers must not close a landscape tooltip.
+        if (landscapeTooltipOwner !== null) return;
         const tooltip = document.getElementById('node-hover-tooltip');
         if (!tooltip) return;
         if (nodeHoverTooltipTimer) {
@@ -26213,7 +26534,7 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
         const clickedNetworkLabel = (networkLabelHitRegions.get(currentViewId) || []).find(({ box }) =>
             labelX >= box.left && labelX <= box.right && labelY >= box.top && labelY <= box.bottom);
         if (clickedNetworkLabel) {
-            selectLocalNetworkCluster(clickedNetworkLabel.text, getLocalNetworkClusterMembers(clickedNetworkLabel.text), 'Human');
+            selectNetworkLabel(clickedNetworkLabel);
             toggleProteinZoomHotkey();
             draw();
             return;
@@ -27117,8 +27438,8 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
                 ctx.font = 'bold 12px Arial';
                 ctx.textAlign = 'center';
                 ctx.textBaseline = 'middle';
-                ctx.fillStyle = '#ffffff';
-                ctx.shadowColor = '#1a1a1a';
+                ctx.fillStyle = currentUiMode === 'light' ? '#172033' : '#ffffff';
+                ctx.shadowColor = currentUiMode === 'light' ? '#ffffff' : '#1a1a1a';
                 ctx.shadowBlur = 8;
                 vennNodes.forEach(n => {
                     const node = nodeMap.get(n.id);
@@ -27508,7 +27829,7 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
     }
 
     const embeddedFileCache = new Map();
-    function syncEmbeddedModellers() {
+    function syncEmbeddedModeller(frame) {
         const uploads = Object.entries(uploadedFileViewerData);
         const taxon = allIDs.map(id => String(id).match(/^(\d+)\./)?.[1]).find(Boolean) || uploads.map(([name]) => name.match(/^(\d+)\./)?.[1]).find(Boolean);
         const findFile = pattern => {
@@ -27520,16 +27841,24 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
         };
         const files = { sequence: findFile(/\.protein\.sequences\..*\.(?:fa|fasta)$/i), aliases: findFile(/\.protein\.aliases\..*\.txt$/i), taxon };
         const accessions = Array.from(getEffectiveSelectedNodesSet()).map(getPreferredUniProtAliasForProtein).filter(Boolean);
-        document.querySelectorAll('.protein-complex-homology-host iframe').forEach(frame => {
-            const bridge = frame.contentWindow?.StringScapeEmbed;
-            if (!bridge) return;
-            bridge.sync({light: currentUiMode === 'light', files, accessions, ai: aiActiveConnection?.mode !== 'free' ? aiActiveConnection : null, paused: aiUsePaused});
-        });
+        const bridge = frame.contentWindow?.StringScapeEmbed;
+        if (bridge) bridge.sync({light: currentUiMode === 'light', files, accessions, ai: aiActiveConnection?.mode !== 'free' ? aiActiveConnection : null, paused: aiUsePaused});
+    }
+    function syncEmbeddedModellers() {
+        document.querySelectorAll('.protein-complex-homology-host iframe').forEach(syncEmbeddedModeller);
+        window.StringScapeCellLandscape?.syncBatchModellers();
     }
     function syncHomologyModellerSelection() { syncEmbeddedModellers(); }
 
     function draw() {
+        const mode = document.getElementById('colorMode')?.value;
+        if (getCustomVariableSelection(mode)?.cfg.variable === 'Cellular location' && refreshCellularNeighbourSuggestions()) {
+            refreshLegendForCurrentViewOnly();
+            refreshInfoBoxFromSelection();
+        }
         syncHomologyModellerSelection();
+        if (currentViewId === 'Cell landscape') window.StringScapeCellLandscape?.redraw('primary');
+        if (splitViewOpen && secondaryViewId === 'Cell landscape') window.StringScapeCellLandscape?.redraw('secondary');
         if (currentViewId === 'Genome') { queueSecondaryRender(); return; }
         drawCurrentView();
         queueSecondaryRender();
@@ -27846,6 +28175,7 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
         const baseDimAlpha = 0.08;
 
         const currentNodeColorMode = document.getElementById('colorMode')?.value || 'layer';
+        const currentNodeBorderMode = document.getElementById('nodeBorderColorMode')?.value || 'same_as_color';
         const nowMs = Date.now();
         const nodePreparationStart = activeRenderDiagnostics && gpuRendering ? performance.now() : 0;
         const gpuNodes = gpuRendering ? gpuRenderArray(0, drawNodes.length) : null;
@@ -27880,7 +28210,7 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
             const nodeRadius = n._ssSize ?? n.r ?? 5;
             const effectiveGlow = n._ssGlow ?? glowVal;
             const hasGlow = effectiveGlow > 0 && nodeAlpha > 0.3 && (!isSearching || isHigh || isPath);
-            const borderColor = isPath ? "#ff4444" : (n.borderCol || (gpuRendering ? gpuRenderDefaultBorder(nodeColor) : d3.color(nodeColor).brighter(1)));
+            const borderColor = isPath ? "#ff4444" : getRenderedNodeBorderColor(n, nodeColor, currentNodeColorMode, currentNodeBorderMode);
             const borderWidth = isPath ? 4 : (n.borderWidth ?? 1);
             // Canvas retains glow, which requires a blur beyond the circle shader.
             if (gpuRendering && !hasGlow) {
@@ -27951,7 +28281,7 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
             ctx.font = 'bold 12px Arial';
             ctx.textAlign = 'center';
             ctx.textBaseline = 'middle';
-            ctx.fillStyle = '#ffffff';
+            ctx.fillStyle = currentUiMode === 'light' ? '#172033' : '#ffffff';
             ctx.shadowColor = screenBg;
             ctx.shadowBlur = 8;
 
@@ -27989,7 +28319,9 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
             drawFrameOverlay();
         }
 
-        if (hoveredNode) {
+        if (landscapeTooltipOwner !== null) {
+            // The landscape owns the shared tooltip and its screen position.
+        } else if (hoveredNode) {
             if (isNodeHoverTooltipVisible()) {
                 showNodeHoverTooltip(hoveredNode);
             }
@@ -28136,6 +28468,7 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
 
             if (nodeVisibilityToggle === 'show') {
                 const currentNodeColorMode = document.getElementById('colorMode')?.value || 'layer';
+                const currentNodeBorderMode = document.getElementById('nodeBorderColorMode')?.value || 'same_as_color';
                 const nowMs = Date.now();
                 drawNodes.forEach(n => {
                     const isPath = pathNodes.has(n.id), isHigh = isSearching && effectiveSelection.has(n.id);
@@ -28144,7 +28477,7 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
                         : (isEnrichmentCategoryColorMode(currentNodeColorMode) ? getEnrichmentCategoryColorForNode(n.id, currentNodeColorMode, nowMs) : currentNodeColorMode === 'complex_pdbs' ? getComplexPdbColorForNode(n.id, nowMs) : n.col);
                     octx.globalAlpha = (isHigh || isPath) ? 1 : (isSearching ? 0.08 : 1);
                     octx.beginPath(); octx.arc(n.x, n.y, n.r, 0, 2 * Math.PI); octx.fillStyle = nodeColor; octx.fill();
-                    octx.strokeStyle = isPath ? "#ff4444" : (n.borderCol || d3.color(nodeColor).brighter(1)); octx.lineWidth = isPath ? 4 : (n.borderWidth ?? 1); octx.stroke();
+                    octx.strokeStyle = isPath ? "#ff4444" : getRenderedNodeBorderColor(n, nodeColor, currentNodeColorMode, currentNodeBorderMode); octx.lineWidth = isPath ? 4 : (n.borderWidth ?? 1); octx.stroke();
                     if (isEmbeddingReferenceNode(n.id)) {
                         octx.beginPath();
                         octx.arc(n.x, n.y, (n.r || 5) + 4, 0, 2 * Math.PI);
@@ -28162,7 +28495,7 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
                     octx.font = 'bold 5px Arial';
                     octx.textAlign = 'center';
                     octx.textBaseline = 'middle';
-                    octx.fillStyle = '#ffffff';
+                    octx.fillStyle = currentUiMode === 'light' ? '#172033' : '#ffffff';
                     octx.shadowColor = screenBg;
                     octx.shadowBlur = 8;
                     drawNodes.forEach(n => {
@@ -28226,6 +28559,7 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
             });
             if (nodeVisibilityToggle === 'show') {
                 const currentNodeColorMode = document.getElementById('colorMode')?.value || 'layer';
+                const currentNodeBorderMode = document.getElementById('nodeBorderColorMode')?.value || 'same_as_color';
                 const nowMs = Date.now();
                 drawNodes.forEach(n => {
                     const nodeColor = currentNodeColorMode === 'collection'
@@ -28233,7 +28567,7 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
                         : (isEnrichmentCategoryColorMode(currentNodeColorMode) ? getEnrichmentCategoryColorForNode(n.id, currentNodeColorMode, nowMs) : currentNodeColorMode === 'complex_pdbs' ? getComplexPdbColorForNode(n.id, nowMs) : n.col);
                     const isPath = pathNodes.has(n.id), isHigh = isSearching && effectiveSelection.has(n.id);
                     const alpha = (isHigh || isPath) ? 1 : (isSearching ? 0.08 : 1);
-                    const border = isPath ? '#ff4444' : (n.borderCol || d3.color(nodeColor).brighter(1));
+                    const border = isPath ? '#ff4444' : getRenderedNodeBorderColor(n, nodeColor, currentNodeColorMode, currentNodeBorderMode);
                     svg += `<g opacity="${alpha}"><circle cx="${n.x}" cy="${n.y}" r="${n.r}" fill="${escapeXml(nodeColor)}" stroke="${escapeXml(border)}" stroke-width="${isPath ? 4 : (n.borderWidth ?? 1)}"/>`;
                     if (isEmbeddingReferenceNode(n.id)) {
                         svg += `<circle cx="${n.x}" cy="${n.y}" r="${(n.r || 5) + 4}" fill="none" stroke="#ff0000" stroke-width="2"/>`;
@@ -29071,6 +29405,7 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
 
     function updateSizesAndColors() {
         console.log("function updateSizesAndColors()");
+        if (getCustomVariableSelection(document.getElementById('colorMode')?.value)?.cfg.variable === 'Cellular location') refreshCellularNeighbourSuggestions();
         const mode = document.getElementById('colorMode').value, monoCol = document.getElementById('nodeMonoColor').value;
         if ((mode === 'biological_process' || document.getElementById('nodeBorderColorMode')?.value === 'biological_process') &&
             !sameBiologicalProcessInputs(biologicalProcessInputs(), biologicalProcessCache?.input)) {
@@ -29495,7 +29830,9 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
                 ? 'Nodes in multiple local network clusters cycle every 0.5s.'
                 : variable === 'Complexes (Gene Ontology)'
                     ? 'Nodes with multiple complexes cycle every 0.5s.'
-                    : 'Nodes with multiple annotations cycle every 0.5s.');
+                    : variable === 'Cellular location'
+                        ? 'Nodes with multiple claimed locations cycle every 0.5s.'
+                        : 'Nodes with multiple annotations cycle every 0.5s.');
         }
         if (mode === 'local_clustering_coefficient') {
             footerNotes.push('Highly clustered nodes often signify tightly knit protein complexes.');
@@ -30690,7 +31027,7 @@ function renderUploadedFileList(containerId, fileNames, options = {}) {
         } else {
             finalSet = matchIds;
         }
-        const useGlobalNodes = currentViewId === 'base' || currentViewId === 'Venn Diagram' || currentViewId === 'Scatter Plot' || currentViewId === 'Genome';
+        const useGlobalNodes = currentViewId === 'base' || currentViewId === 'Venn Diagram' || currentViewId === 'Scatter Plot' || currentViewId === 'Genome' || currentViewId === 'Cell landscape';
         const activeNodes = useGlobalNodes ? nodes : (activeSubData?.nodes || []);
         const finalSummary = searchSummary ? { ...searchSummary, total: finalSet.size } : null;
         selectNodes(activeNodes.filter(n => finalSet.has(n.id)), false, queryStr, finalSummary, false, historyMeta);
@@ -31828,6 +32165,24 @@ Motility without chemotaxis => (flagell* OR cili* OR motility OR motile) AND NOT
         e.target.value = '';
     };
 
+    function selectPostBuildColorMode() {
+        // A saved session's explicit colour choice takes precedence over a default.
+        const savedSettings = Object.entries(uploadedAccessoryFiles || {}).find(([name]) => /changed_settings\.txt$/i.test(name));
+        if (savedSettings && parseChangedSettingsText(savedSettings[1]).some(entry => entry.key === 'colorMode' && entry.value)) return;
+        const select = document.getElementById('colorMode');
+        const candidates = variableConfigs.filter(cfg => cfg.variable === 'Cellular location' && !cfg.hidden &&
+            Array.from(select.options).some(option => option.value === getVariableModeKey(cfg)));
+        if (!candidates.length) return;
+        // Prefer the source covering the most nodes if several organisms are loaded.
+        const coverage = cfg => {
+            const values = accessoryVariableValues[cfg.fileName]?.[cfg.variable];
+            return values instanceof Map ? nodes.reduce((count, node) => count + (values.has(node.id) ? 1 : 0), 0) : 0;
+        };
+        candidates.sort((a, b) => coverage(b) - coverage(a));
+        if (!coverage(candidates[0])) return;
+        syncColorModeSelects(getVariableModeKey(candidates[0]));
+    }
+
     document.getElementById('startBtn').onclick = async (options = {}) => {
         try {
             isPaused = false;
@@ -31880,6 +32235,7 @@ Motility without chemotaxis => (flagell* OR cili* OR motility OR motile) AND NOT
             const sBtn = document.getElementById('startBtn'); sBtn.innerText = "Build complete"; sBtn.disabled = true; sBtn.style.display = 'block'; document.getElementById('pauseBtn').style.display = 'none';
             buildVariableConfigs();
             updateColorModeOptions();
+            selectPostBuildColorMode();
             updateSizesAndColors();
             scheduleFullNetworkPostBuildCooldown();
             if (!options.skipMergePrompt && getUploadedInteractionTaxa().length === 2) {
@@ -32150,7 +32506,7 @@ Motility without chemotaxis => (flagell* OR cili* OR motility OR motile) AND NOT
         const label = (secondaryInteractionState.networkLabels || []).find(({ box }) =>
             labelX >= box.left && labelX <= box.right && labelY >= box.top && labelY <= box.bottom);
         if (label) {
-            selectLocalNetworkCluster(label.text, getLocalNetworkClusterMembers(label.text), 'Human');
+            selectNetworkLabel(label);
             secondaryProteinZoomPreviousTransform = null;
             toggleSecondaryProteinZoomHotkey();
             draw();
@@ -32469,6 +32825,11 @@ Motility without chemotaxis => (flagell* OR cili* OR motility OR motile) AND NOT
         document.getElementById('networkLabelControls').hidden = !event.target.checked;
         draw();
     };
+    document.getElementById('networkLabelVariable').onchange = () => {
+        networkLabelHitRegions.clear();
+        draw();
+    };
+    syncNetworkLabelVariableOptions();
     ['networkLabelPriority', 'networkLabelSize'].forEach(id => {
         document.getElementById(id).oninput = event => {
             const value = Number(event.target.value);
@@ -33071,12 +33432,13 @@ Motility without chemotaxis => (flagell* OR cili* OR motility OR motile) AND NOT
             isTooltipHovered = true;
 
             // stay visible if still over the last hovered node (or if node is set)
-            if (hoveredNode && isPointerOverNode(e.clientX, e.clientY, hoveredNode)) {
+            if (landscapeTooltipOwner === null && hoveredNode && isPointerOverNode(e.clientX, e.clientY, hoveredNode)) {
                 showNodeHoverTooltip(hoveredNode);
             }
         });
 
         hoverTooltip.addEventListener('mousemove', (e) => {
+            if (landscapeTooltipOwner !== null) return;
             if (hoveredNode && isPointerOverNode(e.clientX, e.clientY, hoveredNode)) {
                 isTooltipHovered = true;
                 return;
@@ -33087,6 +33449,11 @@ Motility without chemotaxis => (flagell* OR cili* OR motility OR motile) AND NOT
         });
 
         hoverTooltip.addEventListener('mouseleave', (e) => {
+            if (landscapeTooltipOwner !== null) {
+                isTooltipHovered = false;
+                window.StringScapeCellLandscape?.clearNodeHover(landscapeTooltipOwner);
+                return;
+            }
             if (hoveredNode && isPointerOverNode(e.clientX, e.clientY, hoveredNode)) {
                 isTooltipHovered = true;
                 return;
