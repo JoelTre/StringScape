@@ -195,7 +195,7 @@
         <p>StringScape Protein Modeller builds all-atom homology models of protein complexes by aligning AlphaFold models to reference structures from the Protein Data Bank. Models can include DNA, RNA, small molecules, ions and lipid membranes.</p>
         <p>This app was developed by Joel Tregurtha as part of a PhD project at the University of Canterbury, New Zealand, funded by the MacDiarmid Institute.</p>
         <p>This app has been specifically built to be easy to use to democratise access to all-atom homology modelling. We would love your feedback. Contact us below.</p>
-        <p>This app is also available as a feature within the main StringScape application (in the Structures view, where all PDB files from a species are displayed and any can be clicked on to build a homology model). This app is open source under an Apache-2.0 licence.</p>
+        <p>This app is also available as a feature within the main StringScape application where almost all protein complexes in a species can be batch processed and viewed on a to-scale cell diagram. This app is open source under an Apache-2.0 licence.</p>
         <p><button type="button" class="app-about-contact" data-page-link="13">How this app works <i class="fa-solid fa-arrow-right" aria-hidden="true"></i></button></p>
         <p><a class="app-about-contact" href="https://github.com/JoelTre/StringScape/tree/main" target="_blank" rel="noopener noreferrer">View source code <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i></a></p>
         <a class="app-about-contact" href="https://stringscape.net/contact" target="_blank" rel="noopener noreferrer">Contact us <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i></a>
@@ -245,6 +245,8 @@
     for(const id of ['referenceSearchInput','pdbInput1','pdbInput2'])document.getElementById(id).addEventListener('input',()=>{if(!pages[11].hidden)refreshOverview();});
     window.DeveloperLog?.mount();
     const mobileSheet=window.createMobilePhysicsSheet({main,layer,burger,viewer:viewerBox,content,heading:document.querySelector('#aboutProteinComplex > h2'),chatInput:document.getElementById('complexAiQuestion')});
+    const pageSlugs = {2:'build-process', 3:'3d-viewer', 4:'molstar-viewer', 5:'build-stats', 6:'compare-variables', 7:'ai-usage', 8:'save-and-download', 9:'validation-report', 10:'about', 11:'model-editor', 12:'model-overview', 13:'how-it-works'};
+    const pageFromUrl = () => Number(Object.keys(pageSlugs).find(number => `#${pageSlugs[number]}` === location.hash)) || 1;
     let current = 1, overviewScrollTop = 0;
     document.getElementById('viewerModelOverview').addEventListener('click', () => navigate(12));
     const buttons = menuItems.map(([number, label, icon]) => {
@@ -266,8 +268,13 @@
         main.classList.toggle('menu-open', open); menu.inert = !open; burger.setAttribute('aria-expanded', String(open));
         burger.setAttribute('aria-label', open ? 'Close page menu' : 'Open page menu');
     }
-    function navigate(number) {
-        if (number < 1 || number > pages.length) return;
+    function navigate(number, updateUrl = true) {
+        if (!Number.isInteger(number) || number < 1 || number > pages.length) return;
+        if (updateUrl && number !== current) {
+            const url = new URL(location.href);
+            url.hash = pageSlugs[number] || '';
+            history.pushState(null, '', url);
+        }
         if(number!==1)followBuildHome=false;
         if(current === 12){overviewScrollTop = content.scrollTop;if(number!==12)++bindingImageToken;}
         current = number;
@@ -337,7 +344,10 @@
     document.getElementById('jumpToHomologyBtn').addEventListener('click', () => navigate(3));
     window.appNavigate = navigate;
     window.appNavigateWhenSimulationStarts = () => { if (current === 1) navigate(3); };
-    navigate(1);
+    const navigateFromUrl = () => { const number = pageFromUrl(); if (number !== current) navigate(number, false); };
+    window.addEventListener('popstate', navigateFromUrl);
+    window.addEventListener('hashchange', navigateFromUrl);
+    navigate(pageFromUrl(), false);
     } finally {
         document.documentElement.classList.remove('app-layout-loading');
     }

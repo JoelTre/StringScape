@@ -6036,6 +6036,24 @@
         // The exported CIF B-factor encodes origin, so supply scores separately.
         // Model confidence requires PAE; wait for the existing request if one is
         // already in flight before calculating scores for the lightweight viewer.
+        window.getAlphaFoldChainAvailability = () => {
+            const chains = new Map();
+            for (const node of physicsNodes) {
+                if (node.res.entityType !== 'protein' || node.idx2 == null || node.res.referenceOnly) continue;
+                const atom = node.res.atoms2?.[node.idx2];
+                if (!atom) continue;
+                const chain = String(node.res.c1 || node.res.c2 || 'Unknown');
+                if (!chains.has(chain)) chains.set(chain, {chain, missing:false, targets:new Set()});
+                const entry = chains.get(chain);
+                if (atom.sequenceOnly) {
+                    entry.missing = true;
+                    const target = atom.sourcePdbId || node.res.c2;
+                    if (target) entry.targets.add(String(target));
+                }
+            }
+            const missingChains = [...chains.values()].filter(entry => entry.missing).map(entry => ({chain:entry.chain, targets:[...entry.targets]}));
+            return {total: chains.size, missing: missingChains.length, missingChains};
+        };
         window.getAddedProteinResidues = async () => {
             await loadValidationPae();
             while (validationState.paeLoading && validationState.paeVersion === validationState.version) {
@@ -7041,6 +7059,10 @@
                 for (const index of indices) {
                     if(index%256===0)yield;
                     const node = physicsNodes[index];
+                    if (node.res.preservedFusionReference) {
+                        node.referenceLockTarget = {x:node.initX, y:node.initY, z:node.initZ};
+                        continue;
+                    }
                     if (!node.usedInAlignment || node.idx1 === null || node.idx2 === null) continue;
                     const nearest=nearestUnaligned.get(index);
                     if (!sourceLocksAllAlignedResidues(node) && nearest <= lockAlignedResiduesDistance) continue;
@@ -11698,7 +11720,18 @@
                     if (entityType === 'nucleotide') bestMatch.similarity = bestMatch.identity;
                 }
 
-                if (bestMatch && (entityType==='protein'||bestMatch.identity>=threshold)) {
+                // A single target cannot represent a long fused reference chain.
+                // Preserve its observed coordinates instead of dropping repeats.
+                const pairedReference = bestMatch?.alignedPairs.filter(pair => pair.idx1 !== null && pair.idx2 !== null).length || 0;
+                const preserveFusionReference = entityType === 'protein' && bestMatch &&
+                    /\b(?:fusion|chimer(?:a|ic))\b/i.test(atoms1[0]?.entityName || '') &&
+                    atoms1.length > bestMatch.atoms2.length * 1.8 && pairedReference < atoms1.length * .65;
+                if (preserveFusionReference) {
+                    alignmentResults.push({c1,c2:null,atoms1,atoms2:atoms1,referenceOnly:true,preservedFusionReference:true,entityType,
+                        seq1,seq2:'',align1:seq1,align2:'-'.repeat(seq1.length),identity:0,similarity:0,score:0,
+                        map1To2:new Map(),map2To1:new Map(),isEquivalent:false,
+                        alignedPairs:atoms1.map((_,i)=>({idx1:i,idx2:null}))});
+                } else if (bestMatch && (entityType==='protein'||bestMatch.identity>=threshold)) {
                     bestMatch.isEquivalent = bestMatch.identity >= threshold;
                     alignmentResults.push(bestMatch);
                 } else {
@@ -12953,7 +12986,7 @@
             table.appendChild(body); scroll.appendChild(table); content.appendChild(scroll);
         }
         async function fetchDiscoveryEntities(pdbId, signal) {
-            const query = `{entry(entry_id:"${pdbId}"){struct{title}polymer_entities{rcsb_polymer_entity{pdbx_description}entity_poly{rcsb_entity_polymer_type pdbx_seq_one_letter_code_can}rcsb_polymer_entity_container_identifiers{entity_id asym_ids auth_asym_ids}rcsb_entity_source_organism{ncbi_taxonomy_id ncbi_scientific_name}}}}`;
+            const query = `{entry(entry_id:"${pdbId}"){struct{title}polymer_entities{rcsb_polymer_entity{pdbx_description}entity_poly{rcsb_entity_polymer_type pdbx_seq_one_letter_code_can}rcsb_polymer_entity_container_identifiers{entity_id asym_ids auth_asym_ids}rcsb_entity_source_organism{ncbi_taxonomy_id ncbi_scientific_name}rcsb_polymer_entity_feature{type name provenance_source feature_positions{beg_seq_id end_seq_id}}}}}`;
             const response = await fetch('https://data.rcsb.org/graphql?query=' + encodeURIComponent(query), {signal});
             if (!response.ok) throw new Error(`RCSB metadata returned HTTP ${response.status}`);
             const data = await response.json();
@@ -12965,6 +12998,7 @@
                 sequence: (entity.entity_poly.pdbx_seq_one_letter_code_can || '').replace(/\s/g, '').toUpperCase(),
                 species:[...new Set((entity.rcsb_entity_source_organism||[]).map(source=>source.ncbi_scientific_name).filter(Boolean))],
                 taxa: [...new Set((entity.rcsb_entity_source_organism || []).map(source => source.ncbi_taxonomy_id).filter(Number.isInteger))],
+                engineeredRanges: (entity.rcsb_polymer_entity_feature || []).filter(feature => feature.type === 'artifact' && feature.provenance_source === 'PDB').flatMap(feature => (feature.feature_positions || []).map(position => ({start:position.beg_seq_id, end:position.end_seq_id ?? position.beg_seq_id, name:feature.name || 'engineered sequence'}))).filter(range => Number.isInteger(range.start) && Number.isInteger(range.end) && range.start > 0 && range.end >= range.start && range.end <= (entity.entity_poly.pdbx_seq_one_letter_code_can || '').replace(/\s/g, '').length),
                 name: entity.rcsb_polymer_entity?.pdbx_description || '', accessions: [], origin: null, detail: ''
             }));
         }
@@ -12973,16 +13007,49 @@
             return entities.flatMap(entity => {
                 const groups = new Map();
                 for (const chain of entity.chains) {
-                    const accessions = Object.entries(mappings).filter(([, protein]) => (protein.mappings || []).some(mapping =>
-                        String(mapping.entity_id) === String(entity.entityId) && mapping.struct_asym_id === chain
-                    )).map(([accession]) => accession).sort();
-                    const key = accessions.join(',');
-                    if (!groups.has(key)) groups.set(key, {...entity, chains:[], accessions, origin:accessions.length ? 'SIFTS' : null});
+                    const matching = Object.entries(mappings).flatMap(([accession, protein]) => (protein.mappings || [])
+                        .filter(mapping => String(mapping.entity_id) === String(entity.entityId) && mapping.struct_asym_id === chain)
+                        .map(mapping => ({accession, start: mapping.start?.residue_number, end: mapping.end?.residue_number})));
+                    const accessions = [...new Set(matching.map(mapping => mapping.accession))].sort();
+                    const ranges = matching.filter(mapping => Number.isInteger(mapping.start) && Number.isInteger(mapping.end) && mapping.start > 0 && mapping.end >= mapping.start && mapping.end <= entity.sequence.length);
+                    const key = JSON.stringify([accessions, ranges]);
+                    if (!groups.has(key)) groups.set(key, {...entity, chains:[], accessions, siftsRanges:ranges, origin:accessions.length ? 'SIFTS' : null});
                     groups.get(key).chains.push(chain);
                 }
                 return [...groups.values()];
             });
         }
+        function chimeraMappingWarning(records) {
+            const fusionWarnings = [], engineeredWarnings = [], mappingWarnings = [];
+            for (const record of records || []) {
+                const clues = [];
+                if (/\b(chimer(?:a|ic)|fusion)\b/i.test(record.name || '')) clues.push(`description: ${record.name}`);
+                if ((record.species || []).length > 1) clues.push(`multiple source organisms: ${record.species.join(', ')}`);
+                const label = `${record.pdbId || 'Reference'} ${record.chains?.join(', ') || 'protein'}`;
+                if (clues.length) fusionWarnings.push(`${label} (${clues.join('; ')})`);
+                const length = record.sequence?.length || 0;
+                const ranges = record.siftsRanges || [];
+                if (length && ranges.length) {
+                    const covered = new Uint8Array(length);
+                    for (const range of ranges) covered.fill(1, range.start - 1, range.end);
+                    const annotated = new Uint8Array(length), descriptions = new Set();
+                    for (const range of record.engineeredRanges || []) {
+                        if (!Number.isInteger(range.start) || !Number.isInteger(range.end) || range.start < 1 || range.end > length || range.end < range.start) continue;
+                        for (let i = range.start - 1; i < range.end; i++) if (!covered[i]) { annotated[i] = 1; descriptions.add(range.name); }
+                    }
+                    let engineered = 0, unknown = 0;
+                    for (let i = 0; i < length; i++) if (!covered[i]) { if (annotated[i]) engineered++; else unknown++; }
+                    if (engineered) engineeredWarnings.push(`${label}: ${engineered} unmapped ${engineered === 1 ? 'residue is' : 'residues are'} annotated as ${[...descriptions].join(', ')}`);
+                    if (unknown >= 30 && unknown / length >= .2) mappingWarnings.push(`${label}: ${unknown} of ${length} deposited residues have no SIFTS UniProt mapping or engineered-sequence annotation`);
+                }
+            }
+            return [
+                fusionWarnings.length ? `Possible fusion: ${fusionWarnings.join('. ')}. These are clues, not proof of a fusion. The selected targets may not represent the entire deposited protein.` : '',
+                engineeredWarnings.length ? `Engineered sequence not mapped to UniProt: ${engineeredWarnings.join('. ')}. These residues may not be represented in the selected target model.` : '',
+                mappingWarnings.length ? `Incomplete UniProt mapping: ${mappingWarnings.join('. ')}. The selected targets may not represent the entire deposited protein.` : ''
+            ].filter(Boolean).join('\n\n');
+        }
+        window.getChimeraMappingWarning = () => chimeraMappingWarning(chainMappingReport?.records);
         async function fetchSequenceDiscoveryCandidates(entity, signal) {
             if (!entity.taxa.length) throw new Error('No source species recorded; sequence search could not be restricted to the reference species');
             const minLength = Math.max(1, Math.floor(entity.sequence.length * .5));
@@ -13937,6 +14004,19 @@
                 if (generation !== modelBuildGeneration) return;
                 globalThis.BuildTimeline?.end(filesTiming);
                 let directAccessions=[];
+                // Manual target IDs may bypass automatic discovery; obtain the same
+                // reference annotations so fusion and mapping warnings still apply.
+                if (!directReferences && !chainMappingReport) {
+                    const ids = files1.map(file => String(file.pdbId || '').toUpperCase()).filter(id => /^[0-9][A-Z0-9]{3}$/.test(id));
+                    if (ids.length) try {
+                        const mappings = await Promise.all(ids.map(id => discoverReferenceMappings([id], AbortSignal.any([buildSignal, AbortSignal.timeout(180000)]))));
+                        if (generation !== modelBuildGeneration) return;
+                        renderChainMappingReport({referenceText:document.getElementById('pdbInput1').value, targetText:pdbId2Raw, records:mappings.flatMap(mapping => mapping.records), notes:mappings.flatMap(mapping => mapping.notes)});
+                    } catch (error) {
+                        if (buildSignal.aborted) throw error;
+                        console.warn('Reference chimera and mapping checks unavailable:', error);
+                    }
+                }
                 if(directReferences){
                     const ids=files1.map(file=>file.pdbId.toUpperCase()).filter(id=>/^[0-9][A-Z0-9]{3}$/.test(id));
                     if(ids.length){
@@ -13998,9 +14078,7 @@
                     ? 'Sequence inputs use reference-guided synthetic Cα chains where aligned reference coordinates are available. Their synthetic distances are blank in the matrix and do not set non-backbone spring lengths. Expect low model accuracy. For higher accuracy, run the missing sequences through AlphaFold and upload them to this box.' : '';
                 if (fallbackIds.length) notice.textContent = `No AlphaFold model found for ${fallbackIds.join(', ')}; using UniProt sequences with approximate side chains. ` + notice.textContent;
                 notice.classList.toggle('hidden', !notice.textContent);
-                if (fallbackIds.length) {
-                    showWarning(`No AlphaFold model found for ${fallbackIds.join(', ')}; using UniProt sequences with approximate side chains instead. Expect low model accuracy. For higher accuracy, run the missing sequences through AlphaFold and upload them to the AlphaFold IDs box.`);
-                }
+                const fallbackWarning = fallbackIds.length ? `No AlphaFold model found for ${fallbackIds.join(', ')}; using UniProt sequences with approximate side chains instead. Expect low model accuracy. For higher accuracy, run the missing sequences through AlphaFold and upload them to the AlphaFold IDs box.` : '';
 
                 modelData1.pdbId = files1.map(file=>file.pdbId).join(' + ');
                 modelData1.chains = referenceAssembly ? referenceAssembly.chains : parsed1.chains;
@@ -14094,15 +14172,20 @@
 
                 setBuildStatus(pauseBeforeFirstBuildSimulation?'Preparing aligned model and molecular geometry…':'Preparing simulation and building the spring network…');
                 window.appNavigateWhenSimulationStarts?.();
+                const mergedReferenceWarning=multiReferenceBuild?.files.some(file=>file.mergedReference)
+                    ? 'At least one reference has no sequence overlap with the other references. The app has merged this reference with another, using AlphaFold models as a template, to estimate how these references are positioned relative to one another in space. Note that the app currently struggles in these situations, so the model is likely to be inaccurate.' : '';
+                const modal = document.getElementById('errorModal');
+                const existingWarning=!modal.classList.contains('hidden')&&modal.classList.contains('warning-modal')
+                    ? document.getElementById('errorMessage').textContent : '';
+                // The alignment pairs already contain the same anchor and confidence
+                // information used by the simulation nodes, before geometry preparation.
+                const warningNodes = physicsPositions.map(pos => ({blockIdx:pos.blockIdx, res:pos.res, idx2:pos.pair.idx2,
+                    usedInAlignment:!pos.res.referenceOnly && isEquivalentPair(pos.res.atoms1, pos.res.atoms2, pos.pair)}));
+                const accuracyWarning = [...new Set([existingWarning,mergedReferenceWarning,fallbackWarning,chimeraMappingWarning(chainMappingReport?.records),preservedFusionWarning(alignmentResults),directReferences?'':unanchoredTargetWarning(warningNodes),directReferences?'':modelAccuracyWarning(warningNodes),currentStringReviewValid()?stringPartialBuildWarning(stringMatchReview.response.matches):''].filter(Boolean))].join('\n\n');
+                if (accuracyWarning) showWarning(accuracyWarning);
                 await initPhysicsSimulation();
                 if(generation!==modelBuildGeneration)return;
                 if(typeof multiReferenceBuild!=='undefined'&&multiReferenceBuild){multiReferenceBuild.busy=false;renderStagedReferenceControls();renderStagedBuildControls();}
-                const mergedReferenceWarning=multiReferenceBuild?.files.some(file=>file.mergedReference)
-                    ? 'At least one reference has no sequence overlap with the other references. The app has merged this reference with another, using AlphaFold models as a template, to estimate how these references are positioned relative to one another in space. Note that the app currently struggles in these situations, so the model is likely to be inaccurate.' : '';
-                const existingWarning=mergedReferenceWarning&&!document.getElementById('errorModal').classList.contains('hidden')&&document.getElementById('errorModal').classList.contains('warning-modal')
-                    ? document.getElementById('errorMessage').textContent : '';
-                const accuracyWarning = [existingWarning,mergedReferenceWarning,directReferences?'':modelAccuracyWarning(physicsNodes),currentStringReviewValid()?stringPartialBuildWarning(stringMatchReview.response.matches):''].filter(Boolean).join('\n\n');
-                if (accuracyWarning) showWarning(accuracyWarning);
                 if(!physicsNodes.length)hidePhysicsViewerLoading();
                 if (backboneLinesGroup) backboneLinesGroup.visible = true;
                 readyModelGeneration = generation;
@@ -18721,6 +18804,30 @@
             reference.className = 'px-3 py-1.5 rounded text-xs font-semibold ' + (homologyViewerMode === 'reference' ? 'bg-violet-600 text-white' : 'text-slate-300');
             document.getElementById('loadSimulationMolstarBtn')?.classList.toggle('hidden', homologyViewerMode !== 'homology' || !ready);
         }
+        // Load the large viewer only when a Mol* view is requested.
+        let molstarLibraryLoad = null;
+        function ensureMolstarLibrary() {
+            if (molstarLibraryLoad) return molstarLibraryLoad;
+            molstarLibraryLoad = Promise.all([
+                new Promise((resolve, reject) => {
+                    const link = document.createElement('link');
+                    link.rel = 'stylesheet';
+                    link.href = 'https://cdn.jsdelivr.net/npm/molstar@3.38.0/build/viewer/molstar.css';
+                    link.onload = resolve;
+                    link.onerror = () => { link.remove(); reject(new Error('Could not load Mol* styles.')); };
+                    document.head.appendChild(link);
+                }),
+                new Promise((resolve, reject) => {
+                    if (typeof molstar !== 'undefined' && molstar.Viewer) { resolve(); return; }
+                    const script = document.createElement('script');
+                    script.src = 'molstar-csp.js';
+                    script.onload = () => typeof molstar !== 'undefined' && molstar.Viewer ? resolve() : reject(new Error('Mol* viewer is unavailable.'));
+                    script.onerror = () => { script.remove(); reject(new Error('Could not load Mol* viewer.')); };
+                    document.head.appendChild(script);
+                })
+            ]).catch(error => { molstarLibraryLoad = null; throw error; });
+            return molstarLibraryLoad;
+        }
         let molstarNeedsRefresh=true;
         function molstarPageOpen(){return !document.querySelector('.app-page[data-page="4"]')?.hidden;}
         async function setHomologyViewerMode(mode) {
@@ -18728,6 +18835,8 @@
             if (mode === 'homology' && (modelLoading || readyModelGeneration !== modelBuildGeneration)) return;
             if (mode === 'reference' && !currentReferenceFile) return;
             homologyViewerMode = mode;
+            await ensureMolstarLibrary();
+            if (!molstarPageOpen()) return false;
             disposeMolstarMembraneOverlay();
             updateHomologyViewerToggle();
             if (!simulationMolstarViewer && typeof molstar !== 'undefined' && molstar.Viewer) {
@@ -18775,6 +18884,8 @@
             if (icon) icon.className = 'fa-solid fa-circle-notch fa-spin';
 
             try {
+                await ensureMolstarLibrary();
+                if (!molstarPageOpen()) return false;
                 if (!simulationMolstarViewer && typeof molstar !== 'undefined' && molstar.Viewer) {
                     simulationMolstarViewer = await molstar.Viewer.create('molstar-simulation-container', {
                         extensions: [],
@@ -18842,6 +18953,8 @@
             if(document.getElementById('detailsPanels')?.classList.contains('hidden'))return;
             if(molstarViewer1&&molstarViewer2)return;
             try {
+                await ensureMolstarLibrary();
+                if (!molstarPageOpen() || document.getElementById('detailsPanels')?.classList.contains('hidden')) return;
                 if (typeof molstar !== 'undefined' && molstar.Viewer) {
                     molstarViewer1 = await molstar.Viewer.create('molstar-container-1', {
                         extensions: [],
@@ -18877,6 +18990,30 @@
             const bar = document.getElementById('loadingProgressFill');
             if (bar) bar.style.width = `${pct}%`;
         }
+
+        function preservedFusionWarning(results) {
+            const chains = (results || []).filter(result => result.preservedFusionReference).map(result => result.c1);
+            return chains.length ? `The observed reference structure was retained for fused ${chains.length === 1 ? 'chain' : 'chains'} ${chains.join(', ')} because the selected target covers only part of the chain. Missing residues were not predicted for ${chains.length === 1 ? 'this chain' : 'these chains'}.` : '';
+        }
+        window.getPreservedFusionWarning = () => preservedFusionWarning(alignmentResults);
+
+        function unanchoredTargetWarning(nodes) {
+            const blocks = new Map();
+            for (const node of nodes) {
+                if (node.res?.entityType !== 'protein' || node.res.referenceOnly || node.idx2 == null) continue;
+                let block = blocks.get(node.blockIdx);
+                if (!block) {
+                    block = {chain: node.res.c1 || 'Unknown', target: node.res.c2 || 'Unknown', anchored: false};
+                    blocks.set(node.blockIdx, block);
+                }
+                if (node.usedInAlignment) block.anchored = true;
+            }
+            const unanchored = [...blocks.values()].filter(block => !block.anchored);
+            if (!unanchored.length) return '';
+            const names = unanchored.map(block => `${block.chain} (${block.target})`).join(', ');
+            return `No observed reference residues could be aligned to the target for ${unanchored.length === 1 ? 'chain' : 'chains'} ${names}. These targets have no structural anchors, so their positions in the model are unreliable and may be far from the reference structure.`;
+        }
+        window.getUnanchoredTargetWarning = () => unanchoredTargetWarning(physicsNodes);
 
         function modelAccuracyWarning(nodes) {
             // App heuristic: warn when at least 30% lack both reference alignment
