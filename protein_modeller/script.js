@@ -4940,12 +4940,30 @@
             physicsCamera = new THREE.PerspectiveCamera(45, width / height, 0.1, 1000);
             resetPhysicsCamera();
 
-            try{physicsRenderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });}
+            const createRenderer = options => {
+                const canvas = document.createElement('canvas');
+                canvas.addEventListener('webglcontextcreationerror', event => {
+                    console.warn('WebGL context creation error:', event.statusMessage || '(no browser details)');
+                });
+                return new THREE.WebGLRenderer({ ...options, canvas });
+            };
+            try{physicsRenderer = createRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });}
             catch(error){
                 console.warn('High-performance WebGL initialization failed; retrying with default settings.',error);
-                try{physicsRenderer = new THREE.WebGLRenderer({ antialias: false, alpha: true });}
-                catch(fallbackError){MolecularImpostors.gpuStatus(null);container.textContent='Molecular rendering could not start. Try closing and reopening your browser.';console.warn('WebGL unavailable',fallbackError);return;}
+                try{physicsRenderer = createRenderer({ antialias: false, alpha: true });}
+                catch(fallbackError){
+                    MolecularImpostors.gpuStatus(null);
+                    container.textContent='The molecular viewer could not start because WebGL is unavailable.';
+                    const warning=document.getElementById('molecularGraphicsWarning');
+                    if(warning)warning.hidden=false;
+                    console.warn('WebGL unavailable',fallbackError);
+                    updateBuildButtonState();
+                    return;
+                }
             }
+            container.replaceChildren();
+            const warning=document.getElementById('molecularGraphicsWarning');
+            if(warning)warning.hidden=true;
             MolecularImpostors.gpuStatus(physicsRenderer);
             const renderPhysicsScene=physicsRenderer.render.bind(physicsRenderer);
             physicsRenderer.render=(scene,camera)=>{if(physicsWebGLContextLost)return;if(physicsEMController&&physicsEMSources!==referenceFiles){physicsEMSources=referenceFiles;physicsEMController.sync();}physicsEMController?.offset();syncPhysicsOrthographicCamera();syncPhysicsTransparency(scene);syncPhysicsMaterials(scene);updateSelectionDistance();syncProteinSlice(scene);updateSelectedResidueLabels();renderPhysicsScene(scene,camera);};
@@ -8884,15 +8902,60 @@
                 });
                 if(generation!==modelBuildGeneration||revision!==physicsSetupRevision||nodes!==physicsNodes)throw new DOMException('Build superseded','AbortError');
                 if(latest)for(let i=0;i<nodes.length;i++){nodes[i].x=latest.coordinates[i*3];nodes[i].y=latest.coordinates[i*3+1];nodes[i].z=latest.coordinates[i*3+2];}
+                if(!latest)throw new Error('Clash projection did not return prepared coordinates.');
                 const remaining=latest?.clashes??initialClashes;
                 const fixed=latest?.fixed??(initialClashes===null?null:0);
                 globalThis.DeveloperLog?.record(`${label} · Pre-simulation clash projection: ${reason}; ${latest?.iteration??0} repeats; ${initialClashes??'unknown'} initial clashes; ${fixed??'unknown'} initial clashes fixed; ${remaining??'unknown'} unresolved clashes; ${latest?.backboneDeviations??'unknown'} unresolved backbone distances; maximum backbone error ${latest?.maxBackboneError?.toFixed(3)??'unknown'} Å`);
+                return {reason,remaining,backboneDeviations:latest.backboneDeviations};
             }finally{
                 clearTimeout(timer);clearInterval(poll);worker?.terminate();if(url)URL.revokeObjectURL(url);
                 globalThis.ProjectionStats?.finish(distributionRecord,reason);
                 globalThis.BuildTimeline?.end(row,reason);
             }
         }
+        // Prepare a CPU draft with the same lock and projection routines used by
+        // the renderer-backed build. The temporary simulation state is restored
+        // even when preparation fails or the input is superseded.
+        async function prepareCpuDraftCoordinates(results, reference, targetChains) {
+            const saved={nodes:physicsNodes,positions:physicsPositions,blocks:morphMatrixBlocks,offset:physicsCenterOffset,
+                references:referenceFiles,assembly:referenceAssembly,targetSource:buildTargetSource};
+            const revision=++physicsSetupRevision, generation=modelBuildGeneration;
+            try {
+                physicsNodes=[];physicsPositions=[];morphMatrixBlocks=[];
+                physicsCenterOffset={cx:0,cy:0,cz:0};referenceFiles=[reference];referenceAssembly=null;buildTargetSource=null;
+                for(const result of results) {
+                    if(!result.referenceOnly&&(!result.isEquivalent||!result.c2))continue;
+                    const atoms1=result.sourceChains?result.sourceChains.flatMap(chain=>reference.parsed.chains[chain]||[]):reference.parsed.chains[result.c1];
+                    const atoms2=result.referenceOnly?atoms1:targetChains[result.c2];
+                    if(!atoms1||!atoms2||result.initialCoordinates?.length!==atoms2.length*3)throw new Error('Incomplete chain coordinates for '+result.c1);
+                    const res={...result,atoms1,atoms2},blockIdx=morphMatrixBlocks.length;
+                    const mapped=new Map((res.alignedPairs||[]).filter(pair=>pair.idx2!==null).map(pair=>[pair.idx2,pair]));
+                    const pairs=atoms2.map((_,idx2)=>res.referenceOnly?{idx1:idx2,idx2}:mapped.get(idx2)||{idx1:null,idx2});
+                    morphMatrixBlocks.push({res,c1:res.c1,blockIdx,physicsPairs:pairs,tmAlignment:res.modellingFit});
+                    pairs.forEach((pair,index)=>{
+                        const coords=res.initialCoordinates, x=coords[index*3],y=coords[index*3+1],z=coords[index*3+2];
+                        if(![x,y,z].every(Number.isFinite))throw new Error('Invalid chain coordinates for '+res.c1);
+                        physicsPositions.push({blockIdx,res,pair});
+                        physicsNodes.push({simulationIndex:physicsNodes.length,blockIdx,res,idx1:pair.idx1,idx2:pair.idx2,
+                            usedInAlignment:!res.referenceOnly&&isEquivalentPair(atoms1,atoms2,pair),x,y,z,initX:x,initY:y,initZ:z,phase1X:x,phase1Y:y,phase1Z:z,referenceLockTarget:null,referenceLockAtoms:null});
+                    });
+                }
+                if(!physicsNodes.length)throw new Error('No chains available to prepare.');
+                alignAlphaFoldChunks();
+                await updateReferenceCoordinateLockTargetsAsync();
+                applyReferenceCoordinateLocks();propagateInitialReferenceLockDisplacements();
+                const projection=await refineInitialGeometry(generation,revision);
+                if(generation!==modelBuildGeneration||revision!==physicsSetupRevision)throw new DOMException('Draft superseded','AbortError');
+                const chains={};
+                for(const node of physicsNodes){const key=node.res.c1;if(!chains[key])chains[key]=[];chains[key].push({x:node.x,y:node.y,z:node.z,entityType:node.res.entityType});}
+                const cif=generateSimulationMmCifString(null,false,false,true);
+                return {chains,cif,projection,count:physicsNodes.length,referenceOnly:morphMatrixBlocks.filter(block=>block.res.referenceOnly).length};
+            } finally {
+                physicsNodes=saved.nodes;physicsPositions=saved.positions;morphMatrixBlocks=saved.blocks;physicsCenterOffset=saved.offset;
+                referenceFiles=saved.references;referenceAssembly=saved.assembly;buildTargetSource=saved.targetSource;
+            }
+        }
+
         function projectPhysicsGroupClashes(group,maxRepeats=24,stats=null) {
             const nodes=physicsNodes,skin=2,halfSkin=skin/2;
             const radiusFor=(a,b)=>a.res.entityType==='other'||b.res.entityType==='other'?stericClashRadius*(2.2/MIN_RESIDUE_DIST):stericClashRadius;
@@ -13444,7 +13507,7 @@
             else if (!building) hidePhysicsViewerLoading();
             const built=!buildInputsEdited && !buildSettingsChanged && ((modelBuildCompleted&&!building&&completedModelInputKey!==null&&completedModelInputKey===currentModelInputKey()) || (!!buildSimulationStatus&&!modelLoading&&!preparing));
             document.getElementById('jumpToHomologyBtn')?.classList.toggle('hidden',!built);
-            button.disabled=Boolean(building&&!buildInputsEdited);
+            button.disabled=Boolean((building&&!buildInputsEdited) || !physicsRenderer || !backboneLinesGroup);
             document.getElementById('cancelBuildBtn')?.classList.toggle('hidden',!building);
             button.setAttribute('aria-busy',String(building));
             button.classList.toggle('homology-build-glow', building&&!built&&!buildInputsEdited);
@@ -13722,6 +13785,11 @@
             });
         }
         async function loadModelPair(pdbId1, pdbId2Raw, referenceSource=null) {
+            if (!physicsRenderer || !backboneLinesGroup) {
+                window.appSetExampleLoading?.(false);
+                showError('The molecular viewer is unavailable because WebGL could not start. Check browser graphics settings or contact your administrator, then retry graphics.');
+                return;
+            }
             if (new URLSearchParams(location.search).has('benchmark') && document.getElementById('errorModal').classList.contains('warning-modal')) closeErrorModal();
             if (referenceSource === 'example') clearReferenceSearchInput();
             let entries=[];try{entries=modelInputEntries(pdbId1,'reference');}catch(_){/* The loader reports invalid input. */}
@@ -19626,6 +19694,71 @@
             document.getElementById('themeToggle').addEventListener('click',()=>setLightMode(!document.body.classList.contains('light-mode')));
             initCanvases();
             initThreeJSPhysicsScene();
+            const previewButton=document.getElementById('previewReference2d');
+            const previewCanvas=document.getElementById('previewReference2dCanvas');
+            const previewStatus=document.getElementById('previewReference2dStatus');
+            let previewChains=null, previewYaw=0, previewPitch=0, previewDrag=null;
+            const drawReferencePreview=()=>CanvasReferencePreview.draw(previewCanvas.getContext('2d'),previewChains,previewYaw,previewPitch,previewCanvas.width,previewCanvas.height);
+            previewButton?.addEventListener('click', async () => {
+                previewButton.disabled=true;cpuDraftButton.disabled=true;cpuDraftDownload.hidden=true;cpuDraftCsv=null;previewStatus.textContent='Loading first reference…';previewCanvas.hidden=true;previewChains=null;
+                try {
+                    const inputKey=currentModelInputKey();
+                    const entry=modelInputEntries(document.getElementById('pdbInput1').value.trim(),'reference')[0];
+                    if(!entry)throw new Error('Enter a reference PDB ID or upload a reference first.');
+                    const file=await loadModelInput(entry,true);
+                    if(inputKey!==currentModelInputKey())throw new Error('Inputs changed. Prepare the preview again.');
+                    previewChains=file.parsed.chains;previewYaw=0;previewPitch=0;
+                    if(!drawReferencePreview())throw new Error('This reference has no coordinates to preview.');
+                    previewCanvas.hidden=false;
+                    previewStatus.textContent=`${file.pdbId}: reference coordinates only. Drag to rotate. This is not a built or simulated model.`;
+                } catch(error) { previewStatus.textContent=error.message || 'Could not load the reference preview.'; }
+                finally {previewButton.disabled=false;cpuDraftButton.disabled=false;}
+            });
+            const cpuDraftButton=document.getElementById('prepareCpuDraft');
+            const cpuDraftDownload=document.getElementById('downloadCpuDraft');
+            let cpuDraftCsv=null;
+            cpuDraftButton?.addEventListener('click', async () => {
+                cpuDraftButton.disabled=true;previewButton.disabled=true;document.getElementById('retryMolecularGraphics').disabled=true;cpuDraftDownload.hidden=true;cpuDraftCsv=null;
+                previewChains=null;previewCanvas.hidden=true;previewStatus.textContent='Loading reference and target for a sequence-matched draft…';
+                try {
+                    const inputKey=currentModelInputKey();
+                    const references=modelInputEntries(document.getElementById('pdbInput1').value.trim(),'reference');
+                    const targets=modelInputEntries(document.getElementById('pdbInput2').value.trim(),'alphaFold');
+                    if(references.length!==1||!targets.length)throw new Error('This draft supports one reference and one or more target inputs.');
+                    const [reference,targetFiles]=await Promise.all([loadModelInput(references[0],true),Promise.all(targets.map(entry=>loadModelInput(entry,true)))]);
+                    if(reference.sequenceOnly||targetFiles.some(file=>file.sequenceOnly))throw new Error('This draft requires coordinate structures, not sequence-only inputs.');
+                    const refChains=reference.parsed.chains, targetChains=buildModel2FromFiles(targetFiles).chains;
+                    const snapshot=chains=>Object.fromEntries(Object.entries(chains).map(([key,atoms])=>[key,atoms.map(modellingAtomSnapshot)]));
+                    const candidates=Object.fromEntries(Object.entries(refChains).map(([key,atoms])=>[key,Object.keys(targetChains).filter(targetKey=>(targetChains[targetKey][0]?.entityType||'protein')===(atoms[0]?.entityType||'protein'))]));
+                    cancelModellingCalculations();
+                    const output=await runModellingWorker({id:modellingCalculationVersion,chainCandidates:candidates,sequenceFallbackChains:Object.keys(refChains),mergeAcrossReferenceSources:false,chains1:snapshot(refChains),chains2:snapshot(targetChains),threshold:parseFloat(document.getElementById('similarityThreshold').value)||25,editedMatches:[],settings:{mode:alignmentMode,gapOpen:alignmentGapOpen,gapExtend:alignmentGapExtend}});
+                    if(inputKey!==currentModelInputKey())throw new Error('Inputs changed. Prepare the preview again.');
+                    previewStatus.textContent='Applying reference locks and projecting clashes…';
+                    const prepared=await prepareCpuDraftCoordinates(output.results,reference,targetChains);
+                    if(inputKey!==currentModelInputKey())throw new Error('Inputs changed. Prepare the preview again.');
+                    if(!prepared.count)throw new Error('No sequence-matched chains were found at the selected similarity threshold.');
+                    previewChains=prepared.chains;cpuDraftCsv=prepared.cif;previewYaw=0;previewPitch=0;
+                    drawReferencePreview();previewCanvas.hidden=false;cpuDraftDownload.hidden=false;
+                    previewStatus.textContent=`${reference.pdbId} → ${targetFiles.map(file=>file.pdbId).join(', ')}: sequence-matched prepared draft with ${prepared.count} representative coordinates. ${prepared.referenceOnly} reference-only chains retained; unmatched targets omitted. Drag to rotate. Reference locks and clash projection have been applied (${prepared.projection.reason}; ${prepared.projection.remaining} unresolved clashes; ${prepared.projection.backboneDeviations} backbone deviations). Simulation has not been run. The structure export contains prepared source atoms. Chain matching uses sequence similarity, not mapped chain assignments.`;
+                } catch(error) {previewStatus.textContent=error.message || 'Could not prepare the draft.';}
+                finally {cpuDraftButton.disabled=false;previewButton.disabled=false;document.getElementById('retryMolecularGraphics').disabled=false;}
+            });
+            cpuDraftDownload?.addEventListener('click',()=>{
+                if(!cpuDraftCsv)return;
+                const url=URL.createObjectURL(new Blob([cpuDraftCsv],{type:'chemical/x-mmcif;charset=utf-8'}));
+                const link=document.createElement('a');link.href=url;link.download='prepared-sequence-matched-draft.cif';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+            });
+            for(const inputId of ['pdbInput1','pdbInput2']) document.getElementById(inputId)?.addEventListener('input',()=>{cpuDraftCsv=null;cpuDraftDownload.hidden=true;previewChains=null;previewCanvas.hidden=true;previewStatus.textContent='Inputs changed. Prepare the preview again.';});
+            previewCanvas?.addEventListener('pointerdown', event=>{previewDrag={x:event.clientX,y:event.clientY};previewCanvas.setPointerCapture(event.pointerId);});
+            previewCanvas?.addEventListener('pointermove', event=>{if(!previewDrag||!previewChains)return;previewYaw+=(event.clientX-previewDrag.x)*0.01;previewPitch+=(event.clientY-previewDrag.y)*0.01;previewDrag={x:event.clientX,y:event.clientY};drawReferencePreview();});
+            previewCanvas?.addEventListener('pointerup',()=>{previewDrag=null;});
+            previewCanvas?.addEventListener('pointercancel',()=>{previewDrag=null;});
+            document.getElementById('retryMolecularGraphics')?.addEventListener('click', () => {
+                if (!physicsRenderer || !backboneLinesGroup) {
+                    initThreeJSPhysicsScene();
+                    updateBuildButtonState();
+                }
+            });
             physicsEMController=EMData.createController({host:document.getElementById('physicsOtherSettingsPanel'),toggleHost:document.getElementById('physicsStructureToggleRow'),openSettings:()=>{const button=document.getElementById('physicsOtherSettingsButton');if(button.getAttribute('aria-expanded')!=='true')button.click();},getScene:()=>physicsScene,getOffset:()=>({x:physicsCenterOffset.cx,y:physicsCenterOffset.cy,z:physicsCenterOffset.cz}),getSources:getPhysicsEMSources,redraw:()=>{if(physicsRenderer&&physicsScene&&physicsCamera)physicsRenderer.render(physicsScene,physicsCamera);}});
             setupEventListeners();
             for (const [rowId, label] of [['physicsStructureToggleRow','structure'],['physicsProteinToggleRow','protein'],['physicsResidueToggleRow','residue']]) {
