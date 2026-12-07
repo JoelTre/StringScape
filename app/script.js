@@ -834,6 +834,8 @@ function drawChevronCanvasLabel(context, label, x, y) {
 
         Important:
         - Do not import app_data. It is already available.
+        - Each colour variable array has one entry per python_variables["node_ids"], in the same order; missing values are None. Use dict(zip(app_data["python_variables"]["node_ids"], app_data["python_variables"]["genomic_position"])) to look up positions by protein ID.
+        - For statistics, filter missing values first, e.g. vals = [v for v in app_data["python_variables"]["genomic_position"] if v is not None]. Do not use the filtered list for positional joins.
         - For variable stats, use values from app_data["python_variables"] rather than scanning app_data["nodes"].
         - Use print(...) to show output.
 
@@ -887,6 +889,7 @@ function drawChevronCanvasLabel(context, label, x, y) {
         - ss.message_ai(system='', prompt='') -> Returns {"status", "reply", "message"}
         - ss.create_collection(name) -> Returns {"status", "collection", "created", "node_count", "message"}
         - ss.delete_collection(name) -> Returns {"status", "collection", "deleted", "removed_node_count", "message"}
+        - ss.rename_collection(name, new_name, animate=False) -> Renames an existing collection without changing its membership.
         - ss.add_to_collection(name) -> Returns {"status", "collection", "created", "added_count", "collection_count", "node_ids", "message"}
         - ss.list_collections() -> Returns {"status": "success", "collections": [{name, node_count}]}
         - ss.list_views() -> Returns {"status": "success", "current_view", "views"}
@@ -894,8 +897,10 @@ function drawChevronCanvasLabel(context, label, x, y) {
         - ss.set_node_colouring(variable) -> Returns {"status", "variable", "animate", "message"}
         - ss.set_node_color(node_id=None, color='#ff0055', nodes=None) -> Returns {"status", "node_ids", "requested_nodes", "color", "affected_count"}; accepts node IDs or preferred names, and defaults to the current selection when node_id/nodes is omitted.
         - await ss.display_notification(text, button1_text='Close', button2_text=None, auto_close=False, default_button_index=0, auto_close_ms=5000) -> Returns {"status", "button_index", "button_text", "auto_closed"}
-        - ss.begin_batch(), ss.end_batch() -> Returns {"status": "success", "batch_depth"}
-        - Use with ss.batch_update(): around large edit loops; it renders once when the block exits.
+        - ss.batch_update(animate=False) -> Context manager that groups redraws until the block exits. Example:
+            with ss.batch_update():
+                ss.set_node_size(nodes="all", size=5)
+                ss.set_node_glow(nodes="all", magnitude=0)
         - App state updates immediately. Set animate=True only when a visual transition is wanted.`;
 
     const aiTools = [
@@ -6506,9 +6511,10 @@ def clean_numeric(values):
                     edgeType: link?.edgeType ?? null
                 })).filter(link => link.source && link.target);
 
-                const toCleanValueArray = (values) => (Array.isArray(values) ? values : [])
-                    .map(v => (v === undefined || v === null) ? null : v)
-                    .filter(v => v !== null && String(v).trim() !== '');
+                const toNodeValueArray = (values) => safeNodes.map((_, index) => {
+                    const value = values[index];
+                    return value == null || (typeof value === 'string' && value.trim() === '') ? null : value;
+                });
 
                 const collectVisibleVariableValues = () => {
                     const out = {};
@@ -6572,7 +6578,7 @@ def clean_numeric(values):
                             }
                         }
 
-                        out[key] = toCleanValueArray(values);
+                        out[key] = toNodeValueArray(values);
                     });
                     return out;
                 };
