@@ -8948,7 +8948,11 @@
                 if(generation!==modelBuildGeneration||revision!==physicsSetupRevision)throw new DOMException('Draft superseded','AbortError');
                 const chains={};
                 for(const node of physicsNodes){const key=node.res.c1;if(!chains[key])chains[key]=[];chains[key].push({x:node.x,y:node.y,z:node.z,entityType:node.res.entityType});}
-                const cif=generateSimulationMmCifString(null,false,false,true);
+                const cif=generateSimulationMmCifString(null,false,false,true)
+                    .replace('data_StringScape_Homology_Modeller_simulation','data_StringScape_prepared_draft')
+                    .replace('_entry.id StringScape_Homology_Modeller_simulation','_entry.id StringScape_prepared_draft')
+                    .replace("_struct.title 'StringScape Homology Modeller 3D Elastic Network Physics Simulation Model'","_struct.title 'StringScape prepared draft; no simulation run'")
+                    .replace("_struct_keywords.text 'StringScape Homology Modeller, morph, elastic network, simulation'","_struct_keywords.text 'StringScape, prepared draft, reference locks, clash projection'");
                 return {chains,cif,projection,count:physicsNodes.length,referenceOnly:morphMatrixBlocks.filter(block=>block.res.referenceOnly).length};
             } finally {
                 physicsNodes=saved.nodes;physicsPositions=saved.positions;morphMatrixBlocks=saved.blocks;physicsCenterOffset=saved.offset;
@@ -19698,10 +19702,46 @@
             const previewCanvas=document.getElementById('previewReference2dCanvas');
             const previewStatus=document.getElementById('previewReference2dStatus');
             let previewChains=null, previewYaw=0, previewPitch=0, previewDrag=null;
+            const cpuReference=document.getElementById('cpuReferenceInput'),cpuTarget=document.getElementById('cpuTargetInput');
+            const cpuDetails=document.getElementById('cpuDraftDetails');
+            const syncCpuInputs=()=>{cpuReference.value=document.getElementById('pdbInput1').value;cpuTarget.value=document.getElementById('pdbInput2').value;};
+            for(const [cpuId,mainId] of [['cpuReferenceInput','pdbInput1'],['cpuTargetInput','pdbInput2']]) {
+                const cpu=document.getElementById(cpuId),main=document.getElementById(mainId);
+                cpu.addEventListener('input',()=>{main.value=cpu.value;main.dispatchEvent(new Event('input',{bubbles:true}));});
+                main.addEventListener('input',()=>{cpu.value=main.value;});
+            }
+            syncCpuInputs();
+            const useDirectSearchReference=()=>{
+                const main=document.getElementById('pdbInput1'),search=referenceInput.value.trim();
+                if(!main.value.trim() && /^[0-9][a-z0-9]{3}$/i.test(search)){
+                    main.value=search.toUpperCase();main.dispatchEvent(new Event('input',{bubbles:true}));
+                }
+            };
+            const renderCpuDraftDetails=(results,targetChains)=>{
+                cpuDetails.replaceChildren();
+                const matched=results.filter(r=>!r.referenceOnly&&r.isEquivalent&&r.c2&&r.entityType==='protein');
+                const counts=new Map(),unmatched=[],used=new Set();
+                for(const r of results){
+                    if(r.referenceOnly&&r.entityType==='protein')unmatched.push(r.c1);
+                    else if(r.referenceOnly){
+                        const name=(r.atoms1?.[0]?.resName || r.c1 || 'other').toUpperCase();counts.set(name,(counts.get(name)||0)+1);
+                    }
+                    if(!r.referenceOnly&&r.isEquivalent&&r.c2)used.add(r.c2);
+                }
+                const p=document.createElement('p');
+                p.textContent='Retained reference-only entries: '+([...counts].map(([name,count])=>`${count} ${['HOH','WAT','DOD'].includes(name)?'water':name}${count===1?'':' molecules'}`).join(', ') || 'none')+'. Unmatched reference proteins: '+(unmatched.join(', ')||'none')+'. Omitted target chains: '+(Object.keys(targetChains).filter(key=>!used.has(key)).join(', ')||'none')+'.';
+                cpuDetails.append(p);
+                const heading=document.createElement('p');heading.textContent='Protein chain matches (sequence identity):';cpuDetails.append(heading);
+                const list=document.createElement('ul');
+                for(const r of matched){const item=document.createElement('li');item.textContent=`${r.c1} → ${r.c2}: ${Number.isFinite(r.identity)?r.identity.toFixed(1)+'%':'unknown'}`;list.append(item);}
+                if(!matched.length){const item=document.createElement('li');item.textContent='No protein chains matched.';list.append(item);}cpuDetails.append(list);
+            };
+
             const drawReferencePreview=()=>CanvasReferencePreview.draw(previewCanvas.getContext('2d'),previewChains,previewYaw,previewPitch,previewCanvas.width,previewCanvas.height);
             previewButton?.addEventListener('click', async () => {
                 previewButton.disabled=true;cpuDraftButton.disabled=true;cpuDraftDownload.hidden=true;cpuDraftCsv=null;previewStatus.textContent='Loading first reference…';previewCanvas.hidden=true;previewChains=null;
                 try {
+                    useDirectSearchReference();
                     const inputKey=currentModelInputKey();
                     const entry=modelInputEntries(document.getElementById('pdbInput1').value.trim(),'reference')[0];
                     if(!entry)throw new Error('Enter a reference PDB ID or upload a reference first.');
@@ -19721,6 +19761,7 @@
                 cpuDraftButton.disabled=true;previewButton.disabled=true;document.getElementById('retryMolecularGraphics').disabled=true;cpuDraftDownload.hidden=true;cpuDraftCsv=null;
                 previewChains=null;previewCanvas.hidden=true;previewStatus.textContent='Loading reference and target for a sequence-matched draft…';
                 try {
+                    useDirectSearchReference();
                     const inputKey=currentModelInputKey();
                     const references=modelInputEntries(document.getElementById('pdbInput1').value.trim(),'reference');
                     const targets=modelInputEntries(document.getElementById('pdbInput2').value.trim(),'alphaFold');
@@ -19734,12 +19775,13 @@
                     const output=await runModellingWorker({id:modellingCalculationVersion,chainCandidates:candidates,sequenceFallbackChains:Object.keys(refChains),mergeAcrossReferenceSources:false,chains1:snapshot(refChains),chains2:snapshot(targetChains),threshold:parseFloat(document.getElementById('similarityThreshold').value)||25,editedMatches:[],settings:{mode:alignmentMode,gapOpen:alignmentGapOpen,gapExtend:alignmentGapExtend}});
                     if(inputKey!==currentModelInputKey())throw new Error('Inputs changed. Prepare the preview again.');
                     previewStatus.textContent='Applying reference locks and projecting clashes…';
+                    const detailsResults=output.results.map(r=>({...r,atoms1:r.referenceOnly?refChains[r.c1]:undefined}));
                     const prepared=await prepareCpuDraftCoordinates(output.results,reference,targetChains);
                     if(inputKey!==currentModelInputKey())throw new Error('Inputs changed. Prepare the preview again.');
                     if(!prepared.count)throw new Error('No sequence-matched chains were found at the selected similarity threshold.');
                     previewChains=prepared.chains;cpuDraftCsv=prepared.cif;previewYaw=0;previewPitch=0;
-                    drawReferencePreview();previewCanvas.hidden=false;cpuDraftDownload.hidden=false;
-                    previewStatus.textContent=`${reference.pdbId} → ${targetFiles.map(file=>file.pdbId).join(', ')}: sequence-matched prepared draft with ${prepared.count} representative coordinates. ${prepared.referenceOnly} reference-only chains retained; unmatched targets omitted. Drag to rotate. Reference locks and clash projection have been applied (${prepared.projection.reason}; ${prepared.projection.remaining} unresolved clashes; ${prepared.projection.backboneDeviations} backbone deviations). Simulation has not been run. The structure export contains prepared source atoms. Chain matching uses sequence similarity, not mapped chain assignments.`;
+                    drawReferencePreview();previewCanvas.hidden=false;cpuDraftDownload.hidden=false;renderCpuDraftDetails(detailsResults,targetChains);
+                    previewStatus.textContent=`${reference.pdbId} → ${targetFiles.map(file=>file.pdbId).join(', ')}: sequence-matched prepared draft with ${prepared.count} representative coordinates. Drag to rotate. Reference locks and clash projection have been applied (${prepared.projection.reason}; ${prepared.projection.remaining} unresolved clashes; ${prepared.projection.backboneDeviations} backbone deviations). Simulation has not been run. The structure export contains prepared source atoms. Chain matching uses sequence similarity, not mapped chain assignments.`;
                 } catch(error) {previewStatus.textContent=error.message || 'Could not prepare the draft.';}
                 finally {cpuDraftButton.disabled=false;previewButton.disabled=false;document.getElementById('retryMolecularGraphics').disabled=false;}
             });
@@ -19748,7 +19790,7 @@
                 const url=URL.createObjectURL(new Blob([cpuDraftCsv],{type:'chemical/x-mmcif;charset=utf-8'}));
                 const link=document.createElement('a');link.href=url;link.download='prepared-sequence-matched-draft.cif';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
             });
-            for(const inputId of ['pdbInput1','pdbInput2']) document.getElementById(inputId)?.addEventListener('input',()=>{cpuDraftCsv=null;cpuDraftDownload.hidden=true;previewChains=null;previewCanvas.hidden=true;previewStatus.textContent='Inputs changed. Prepare the preview again.';});
+            for(const inputId of ['pdbInput1','pdbInput2']) document.getElementById(inputId)?.addEventListener('input',()=>{cpuDraftCsv=null;cpuDraftDownload.hidden=true;previewChains=null;previewCanvas.hidden=true;cpuDetails.replaceChildren();previewStatus.textContent='Inputs changed. Prepare the preview again.';});
             previewCanvas?.addEventListener('pointerdown', event=>{previewDrag={x:event.clientX,y:event.clientY};previewCanvas.setPointerCapture(event.pointerId);});
             previewCanvas?.addEventListener('pointermove', event=>{if(!previewDrag||!previewChains)return;previewYaw+=(event.clientX-previewDrag.x)*0.01;previewPitch+=(event.clientY-previewDrag.y)*0.01;previewDrag={x:event.clientX,y:event.clientY};drawReferencePreview();});
             previewCanvas?.addEventListener('pointerup',()=>{previewDrag=null;});
