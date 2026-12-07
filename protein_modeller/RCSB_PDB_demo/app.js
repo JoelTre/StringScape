@@ -128,13 +128,28 @@ function addSequenceBar(container, residues, pdbId, scoreKey) {
   bar.className = 'sequence-bar';
   bar.setAttribute('role', 'img');
   bar.setAttribute('aria-label', `Protein sequence, ${residues.length} residues. Dark grey indicates residues present in the PDB; other colours indicate added residues by ${option.label}.`);
+  const tooltip = document.createElement('div');
+  tooltip.className = 'sequence-tooltip';
+  tooltip.setAttribute('role', 'tooltip');
+  tooltip.hidden = true;
+  section.append(tooltip);
+  bar.addEventListener('pointermove', event => {
+    const segment = event.target.closest('[data-tooltip]');
+    if (!segment || !bar.contains(segment)) { tooltip.hidden = true; return; }
+    tooltip.textContent = segment.dataset.tooltip;
+    tooltip.hidden = false;
+    const rect = section.getBoundingClientRect();
+    const half = tooltip.offsetWidth / 2;
+    tooltip.style.left = `${Math.max(half, Math.min(rect.width - half, event.clientX - rect.left))}px`;
+  });
+  bar.addEventListener('pointerleave', () => { tooltip.hidden = true; });
   for (const residue of residues) {
     const segment = document.createElement('span');
     const score = residue[scoreKey];
     const valid = validScore(score, option);
     segment.className = residue.added ? 'sequence-added' : 'sequence-present';
     if (residue.added) segment.style.background = scoreColor(score, scoreKey);
-    segment.title = residue.added ? `Added residue · ${option.label} ${valid ? score.toFixed(scoreKey === 'plddt' || scoreKey === 'pae' ? 1 : 3) + (scoreKey === 'pae' ? ' Å' : '') : 'unavailable'}` : 'Residue present in PDB';
+    segment.dataset.tooltip = residue.added ? `Added residue · ${option.label} ${valid ? score.toFixed(scoreKey === 'plddt' || scoreKey === 'pae' ? 1 : 3) + (scoreKey === 'pae' ? ' Å' : '') : 'unavailable'}` : 'Residue present in PDB';
     bar.append(segment);
   }
   const ends = document.createElement('div');
@@ -160,7 +175,7 @@ function addSequenceBar(container, residues, pdbId, scoreKey) {
   section.append(bar, ends, key);
   container.append(section);
 }
-function showResidueSummary(residues, pdbId, sequenceResidues, usedSequenceFallback) {
+function showResidueSummary(residues, pdbId, sequenceResidues, availability, warnings) {
   residueSummary.replaceChildren();
   resultsFooter.querySelector('.score-control')?.remove();
   const title = document.createElement('h2');
@@ -168,8 +183,24 @@ function showResidueSummary(residues, pdbId, sequenceResidues, usedSequenceFallb
   residueSummary.append(title);
   const note = document.createElement('p');
   note.className = 'note';
-  note.textContent = `The structure of the added residues is based on AlphaFold predictions. The AlphaFold predictions for each protein present in ${pdbId} were fetched from the AlphaFold database${usedSequenceFallback ? " (the protein sequences from UniProt were used instead if no AlphaFold predictions were available)" : ""}. The AlphaFold predictions were structurally aligned with their respective proteins in ${pdbId} and any AlphaFold residues present in ${pdbId} were locked onto their ${pdbId} coordinates. AlphaFold residues missing from ${pdbId} were then iteratively moved to try to fix backbone distance issues and steric clashes. The result was then loaded into the 3D viewer. The chain breakdown below colours added residues by the selected score. AlphaFold PAE is the mean predicted relative-position error to other represented residues in the same AlphaFold chain; lower values indicate less predicted error.`;
+  note.textContent = !residues.length
+    ? 'No missing residues were predicted for this structure.'
+    : availability.missing
+    ? `Normally, this feature predicts the structure of the added residues using AlphaFold. In this case, for ${availability.missing} out of ${availability.total} chains, no AlphaFold prediction could be found in the AlphaFold database. The displayed structures of these added residues are thus likely to be inaccurate. Below are the confidence scores for the structural accuracy of the added residues.`
+    : `The AlphaFold predictions for each protein present in ${pdbId} were fetched from the AlphaFold database. The AlphaFold predictions of each of the missing sections of ${pdbId} were then structurally aligned with their respective proteins in ${pdbId} using the structurally-determined positions of the residues either side of the missing sections. The residues of these missing sections were then iteratively moved to try to fix backbone distance issues and steric clashes. Below are the confidence scores for the structural accuracy of the added residues.`;
   residueSummary.append(note);
+  if (residues.length && availability.missing) {
+    const details = (availability.missingChains || []).map(({chain, targets}) =>
+      `chain ${chain}${targets?.length ? ` (${targets.join(', ')})` : ''}`).join(', ');
+    warnings = [`No AlphaFold models could be found for ${details || `${availability.missing} of ${availability.total} chains`}.`, ...warnings];
+  }
+  for (const message of warnings.filter(Boolean)) {
+    const warning = document.createElement('p');
+    warning.className = 'anchor-warning';
+    warning.setAttribute('role', 'alert');
+    warning.textContent = message;
+    residueSummary.append(warning);
+  }
   const details = document.createElement('div');
   const chains = new Map();
   for (const residue of residues) {
@@ -270,6 +301,7 @@ button.addEventListener('click', async () => {
   spinner.className = 'build-spinner';
   spinner.setAttribute('aria-hidden', 'true');
   status.replaceChildren(spinner, document.createTextNode('Adding missing residues...'));
+  results.scrollIntoView({behavior: 'smooth', block: 'start'});
   try {
     const win = await engineReady;
     const doc = win.document;
@@ -304,7 +336,7 @@ button.addEventListener('click', async () => {
         const addedResidues = await w.getAddedProteinResidues();
         const sequenceResidues = sequenceFromExport(cif, addedResidues);
         showResidueSummary(addedResidues, buildPdb, sequenceResidues,
-          d.getElementById('sequenceOnlyNotice')?.textContent.startsWith('No AlphaFold model found for '));
+          w.getAlphaFoldChainAvailability(), [w.getChimeraMappingWarning(), w.getPreservedFusionWarning(), w.getUnanchoredTargetWarning()]);
         status.textContent = '';
         return;
       }
