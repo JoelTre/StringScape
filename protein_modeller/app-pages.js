@@ -1,7 +1,8 @@
 (() => {
     try {
     const main = document.querySelector('main');
-    const setup = main.firstElementChild;
+    const shell = document.getElementById('initialAppShell');
+    const setup = shell.querySelector('.app-page[data-page="1"] > section');
     const physics = document.getElementById('homologyPhysicsSimulation');
     const viewer = document.getElementById('physicsContainer');
     const pages = Array.from({length: 13}, (_, i) => {
@@ -29,9 +30,6 @@
     const comparison = document.getElementById('physicsVariableComparison');
     const report = document.getElementById('validationReport');
     pages[0].append(setup);
-    const homeLinks = document.createElement('div'); homeLinks.className = 'app-info-links';
-    homeLinks.innerHTML = `<button type="button" data-page-link="10">About this app <i class="fa-solid fa-arrow-right" aria-hidden="true"></i></button><button type="button" data-page-link="13">How this app works <i class="fa-solid fa-arrow-right" aria-hidden="true"></i></button>`;
-    setup.querySelector('#Introduction > p:nth-of-type(2)').after(homeLinks);
     pages[1].append(process, details, document.getElementById('stagedModelComparisons'));
     pages[2].append(physics);
     pages[3].append(molstar);
@@ -203,12 +201,11 @@
         <div class="developer-mode-setting"><label class="nucleic-guide-switch text-sm text-slate-300" for="developerModeToggle">Developer mode <input id="developerModeToggle" type="checkbox" role="switch"></label><p>Show a live model-building log in the 3D viewer.</p></div>
     </article>`;
 
-    const shell = document.createElement('div'); shell.className = 'app-shell';
-    const menu = document.createElement('nav'); menu.className = 'app-page-menu'; menu.setAttribute('aria-label', 'App pages');
-    const title = document.createElement('h2'); title.textContent = 'Pages'; menu.append(title);
-    const layer = document.createElement('div'); layer.className = 'app-page-layer';
-    const burger = document.createElement('button'); burger.type = 'button'; burger.className = 'app-menu-toggle'; burger.setAttribute('aria-label', 'Open page menu'); burger.setAttribute('aria-expanded', 'false'); burger.innerHTML = '<i class="fa-solid fa-bars" aria-hidden="true"></i>';
-    const content = document.createElement('div'); content.className = 'app-page-content'; content.append(...pages);
+    const menu = shell.querySelector('.app-page-menu');
+    const layer = shell.querySelector('.app-page-layer');
+    const burger = shell.querySelector('.app-menu-toggle');
+    const content = shell.querySelector('.app-page-content'); content.replaceChildren(...pages);
+    pages[0].inert = true;
     let followBuildHome=false;
     const scrollBuildHome=()=>{if(followBuildHome&&!pages[0].hidden)content.scrollTop=content.scrollHeight;};
     window.startBuildHomeAutoScroll=()=>{followBuildHome=true;requestAnimationFrame(scrollBuildHome);};
@@ -217,11 +214,7 @@
     content.addEventListener('touchmove',()=>{followBuildHome=false;},{passive:true});
     content.addEventListener('pointerdown',event=>{if(event.target===content&&event.clientX>=content.getBoundingClientRect().right-24)followBuildHome=false;});
     content.addEventListener('keydown',event=>{if(['ArrowUp','ArrowDown','PageUp','PageDown','Home','End',' '].includes(event.key)&&!event.target.matches('input, textarea, select, button'))followBuildHome=false;});
-    const topBlur=document.createElement('div'),bottomBlur=document.createElement('div');
-    topBlur.className='app-scroll-blur app-scroll-blur-top';bottomBlur.className='app-scroll-blur app-scroll-blur-bottom';
-    topBlur.setAttribute('aria-hidden','true');bottomBlur.setAttribute('aria-hidden','true');
-    const shadow = document.createElement('div'); shadow.className = 'app-page-shadow'; shadow.setAttribute('aria-hidden', 'true');
-    layer.append(shadow, burger, content, topBlur, bottomBlur); shell.append(menu, layer);
+
     let fadeUpdateFrame=0;
     function updateScrollFades() {
         fadeUpdateFrame=0;
@@ -240,7 +233,7 @@
         observer.observe(content);pages.forEach(page=>observer.observe(page));
     }
     const viewerBox = document.createElement('div'); viewerBox.className = 'app-physics-viewer'; viewerBox.append(viewer, editModels.viewer);
-    main.replaceChildren(shell, viewerBox); main.classList.add('app-workspace');
+    main.replaceChildren(shell, viewerBox, document.getElementById('appStartupStatus')); main.classList.add('app-workspace');
     const overviewObserver=new MutationObserver(()=>{if(!pages[11].hidden)refreshOverview();});
     for(const id of ['complexAiTitle','complexAiSummary','aboutProteinComplexContent'])overviewObserver.observe(document.getElementById(id),{childList:true,subtree:true,characterData:true});
     for(const id of ['referenceSearchInput','pdbInput1','pdbInput2'])document.getElementById(id).addEventListener('input',()=>{if(!pages[11].hidden)refreshOverview();});
@@ -349,8 +342,14 @@
     window.addEventListener('popstate', navigateFromUrl);
     window.addEventListener('hashchange', navigateFromUrl);
     navigate(pageFromUrl(), false);
-    } finally {
-        document.documentElement.classList.remove('app-layout-loading');
+    document.addEventListener('DOMContentLoaded', () => {
+        if (document.documentElement.dataset.appStartupFailed) return;
+        pages[0].inert = false; burger.disabled = false; document.documentElement.classList.remove('app-layout-loading');
+    }, {once:true});
+    } catch (error) {
+        const status = document.getElementById('appStartupStatus');
+        if (status) { status.hidden = false; status.textContent = 'The modeller could not start. Please reload the page.'; }
+        throw error;
     }
 })();
 

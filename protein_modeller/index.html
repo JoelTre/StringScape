@@ -7,8 +7,8 @@
     <meta charset="UTF-8">
     <meta http-equiv="Content-Security-Policy" content="default-src 'self'; base-uri 'none'; object-src 'none'; script-src 'self' 'wasm-unsafe-eval' https://cdnjs.cloudflare.com https://static.cloudflareinsights.com; script-src-attr 'none'; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com https://cdnjs.cloudflare.com; connect-src 'self' blob: https://stringscape-protein-modeller-ai.joel-tregurtha.workers.dev https://api.github.com https://raw.githubusercontent.com https://api.openai.com https://api.anthropic.com https://generativelanguage.googleapis.com http://127.0.0.1:* http://localhost:* https://alphafold.ebi.ac.uk https://data.rcsb.org https://models.rcsb.org https://files.rcsb.org https://search.rcsb.org https://www.ebi.ac.uk https://ftp.ebi.ac.uk https://rest.uniprot.org https://eutils.ncbi.nlm.nih.gov https://swissmodel.expasy.org https://cloudflareinsights.com; img-src 'self' data: blob: https:; media-src 'self' blob:; worker-src 'self' blob:; child-src 'self' blob:">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <style>html.app-layout-loading main { visibility:hidden; } html.app-layout-loading #introCircleNodes { animation-play-state:paused; }</style>
-    <script src="page-start.js?v=20261118-remove-passcode"></script>
+    <style>html.app-layout-loading main > :not(#initialAppShell):not(#appStartupStatus) { display:none; } html.app-layout-loading body > header { pointer-events:none; } html.app-layout-loading .app-page[data-page="1"] #modellerAiSection, html.app-layout-loading .app-page[data-page="1"] #sessionPanel { display:none; } #appStartupStatus { position:absolute; z-index:3; right:1.5rem; top:1rem; color:#cbd5e1; background:#172337; border-radius:.5rem; padding:.35rem .65rem; font-size:.8rem; } html:not(.app-layout-loading) #appStartupStatus { display:none; }</style>
+    <script src="page-start.js?v=20261208-startup-errors"></script>
     <title>StringScape Protein Modeller - Comparative Protein & Distance Matrix Visualizer</title>
     <link rel="icon" type="image/jpeg" href="https://stringscape.net/images_for_website/StringScape_logo.jpg">
     <!-- Cloudflare Web Analytics --><script defer src='https://static.cloudflareinsights.com/beacon.min.js' data-cf-beacon='{"token": "de64078fa2a4407fba94310b9fc51393"}'></script><!-- End Cloudflare Web Analytics -->
@@ -19,7 +19,7 @@
     <link rel="stylesheet" href="tailwind.css">
     <!-- Mol* Viewer CSS & JS -->
     <!-- Three.js Library for Physics Simulation -->
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script defer src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
     <!-- FontAwesome Icons -->
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <!-- Google Fonts Inter -->
@@ -1219,12 +1219,19 @@ body.light-mode #complexAiQuestion {background:white;border-color:#cbd5e1}
 
 
     <!-- Main Content Body -->
-    <main class="flex-1 max-w-7xl w-full mx-auto p-4 md:p-6 flex flex-col gap-6">
-        <section class="space-y-3">
+    <main class="app-workspace flex-1 max-w-7xl w-full mx-auto p-4 md:p-6 flex flex-col gap-6">
+        <div class="app-shell" id="initialAppShell">
+            <nav class="app-page-menu" aria-label="App pages"><h2>Pages</h2></nav>
+            <div class="app-page-layer">
+                <div class="app-page-shadow" aria-hidden="true"></div>
+                <button type="button" class="app-menu-toggle" aria-label="Open page menu" aria-expanded="false" disabled><i class="fa-solid fa-bars" aria-hidden="true"></i></button>
+                <div class="app-page-content"><section class="app-page" data-page="1" inert>
+<section class="space-y-3">
             <!--Introduction text-->
             <section id="Introduction" class="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-2xl text-sm text-slate-300 leading-relaxed" aria-label="Modelling workflow">
                 <p class="mb-3" style="font-size: 3.0rem; font-weight: bold;"><svg id="introCircleNodes" class="mr-1" style="display:inline-block;width:1em;height:1em;vertical-align:-.12em" viewBox="0 0 100 100" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"><line x1="27" y1="50" x2="75" y2="22" stroke="#888" stroke-width="11" stroke-linecap="round"/><line x1="75" y1="22" x2="75" y2="78" stroke="#888" stroke-width="11" stroke-linecap="round"/><circle cx="27" cy="50" r="20" fill="#3498db" stroke="#6dc5ff" stroke-width="5"/><circle cx="75" cy="22" r="20" fill="#3498db" stroke="#6dc5ff" stroke-width="5"/><circle cx="75" cy="78" r="20" fill="#3498db" stroke="#6dc5ff" stroke-width="5"/></svg> <span class="gradient-text">StringScape</span> Protein Modeller</p>
                 <p class="mb-3" style="font-size: 1.0rem; font-weight: semibold;">This app builds all-atom homology models of protein complexes (including DNA, RNA, small molecules, ions, and lipid membranes) by aligning AlphaFold models onto reference structures from the <a href="https://www.rcsb.org/" target="_blank" rel="noopener noreferrer">RCSB Protein Data Bank</a> and computing membrane positions.</p>
+                <div class="app-info-links"><button type="button" data-page-link="10">About this app <i class="fa-solid fa-arrow-right" aria-hidden="true"></i></button><button type="button" data-page-link="13">How this app works <i class="fa-solid fa-arrow-right" aria-hidden="true"></i></button></div>
                 <details class="mt-4 border-t border-slate-800 pt-5">
                     <summary class="tips-summary font-semibold text-sky-300"><i class="fa-solid fa-lightbulb" aria-hidden="true"></i>Tips <i class="tips-chevron fa-solid fa-chevron-down" aria-hidden="true"></i></summary>
                     <ul class="list-disc pl-5 mt-3 space-y-2" style="font-size: 1.0rem;">
@@ -1275,7 +1282,7 @@ body.light-mode #complexAiQuestion {background:white;border-color:#cbd5e1}
                 </div>
             </div>
             
-            <section class="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3 shadow-2xl text-slate-300">
+            <section id="modellerAiSection" class="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3 shadow-2xl text-slate-300">
                 <h2 class="text-lg font-semibold text-slate-100">AI usage</h2>
                 <p>This app can work without AI, but the models tend to be better with AI. AI is used to help find the best reference structures to use in the Protein Data Bank and to summarise the available information on the protein.</p>
                 <div class="flex flex-wrap items-center gap-3"><button id="modellerAiOpen" type="button" class="bg-indigo-600 hover:bg-indigo-500 text-white px-4 py-2 rounded-xl">Connect an AI</button><p id="modellerAiState" role="status" class="font-semibold"></p></div>
@@ -1348,6 +1355,11 @@ body.light-mode #complexAiQuestion {background:white;border-color:#cbd5e1}
                 <h2><button id="viewDetailsBtn" type="button" data-action-click="7" aria-expanded="false" aria-controls="detailsPanels"><span>View homology model build process</span><i class="fa-solid fa-chevron-down" aria-hidden="true"></i></button></h2>
             </section>
         </section>
+                </section></div>
+                <div class="app-scroll-blur app-scroll-blur-top" aria-hidden="true"></div><div class="app-scroll-blur app-scroll-blur-bottom" aria-hidden="true"></div>
+            </div>
+        </div>
+        <p id="appStartupStatus" role="status" hidden></p>
 
 
         <!-- Homology build process UI -->
@@ -2071,12 +2083,12 @@ body.light-mode #complexAiQuestion {background:white;border-color:#cbd5e1}
         </div>
     </div>
 
-    <script src="memory-data.js?v=20261029pipeline4"></script>
-    <script src="molecular-impostors.js?v=20261102style2"></script>
-    <script src="performance-diagnostics.js"></script>
-    <script src="memory-monitor.js"></script>
-    <script src="lipid-renderer.js?v=20261103responsive1"></script>
-    <script src="variable-comparison.js?v=20261208-comparison-fix"></script>
+    <script defer src="memory-data.js?v=20261029pipeline4"></script>
+    <script defer src="molecular-impostors.js?v=20261102style2"></script>
+    <script defer src="performance-diagnostics.js"></script>
+    <script defer src="memory-monitor.js"></script>
+    <script defer src="lipid-renderer.js?v=20261103responsive1"></script>
+    <script defer src="variable-comparison.js?v=20261208-comparison-fix"></script>
     <dialog id="animationAiExplanationDialog" class="ai-assessment-dialog" aria-labelledby="animationAiExplanationTitle">
         <div class="ai-assessment-header"><span class="ai-assessment-icon" aria-hidden="true"><i class="fa-solid fa-film"></i></span><div class="ai-assessment-heading"><h2 id="animationAiExplanationTitle">Animation assessment</h2><p>How the AI assessed the animation</p></div><button id="animationAiExplanationClose" class="ai-assessment-close" type="button" aria-label="Close animation explanation">×</button></div>
         <div class="ai-assessment-body"><p class="ai-assessment-label">AI explanation</p><p id="animationAiExplanation" class="ai-assessment-text"></p></div>
@@ -2109,43 +2121,43 @@ body.light-mode #complexAiQuestion {background:white;border-color:#cbd5e1}
             <div id="modellerAiActions" class="flex gap-3"><button id="modellerAiConnect" type="submit" disabled class="bg-indigo-600 px-4 py-2 rounded disabled:opacity-50 disabled:cursor-not-allowed">Connect</button><button id="modellerAiDisconnect" type="button" class="bg-slate-700 px-4 py-2 rounded">Disconnect</button><button id="modellerAiPause" type="button" class="bg-slate-700 px-4 py-2 rounded disabled:opacity-50" disabled>Pause AI use</button></div>
         </form>
     </dialog>
-    <script src="developer-log.js"></script>
-    <script src="build-timeline.js"></script>
-    <script src="chain-merging.js?v=20261030"></script>
-    <script src="modeller-ai.js?v=20261126-reference-search"></script>
-    <script src="complex-ai.js?v=20261127-embedded-title"></script>
-    <script src="biological-motion-ai.js?v=20261116-optin1"></script>
-    <script src="projection-stats.js?v=20261105stats1"></script>
-    <script src="staged-models.js?v=20261112alignmentcolors"></script>
-    <script src="nucleotide-extensions.js?v=20261029"></script>
-    <script src="molecular-topology.js?v=20261103responsive2"></script>
-    <script src="animation-storage.js?v=20261029pipeline4"></script>
-    <script src="binding-site-detection.js?v=1"></script>
-    <script src="binding-site-analysis.js?v=2"></script>
-    <script src="benchmark/features.js?v=uniprot-confidence-20261115"></script>
-    <script src="chunk-alignment.js?v=20261116-browser-export"></script>
+    <script defer src="developer-log.js"></script>
+    <script defer src="build-timeline.js"></script>
+    <script defer src="chain-merging.js?v=20261030"></script>
+    <script defer src="modeller-ai.js?v=20261126-reference-search"></script>
+    <script defer src="complex-ai.js?v=20261127-embedded-title"></script>
+    <script defer src="biological-motion-ai.js?v=20261116-optin1"></script>
+    <script defer src="projection-stats.js?v=20261105stats1"></script>
+    <script defer src="staged-models.js?v=20261112alignmentcolors"></script>
+    <script defer src="nucleotide-extensions.js?v=20261029"></script>
+    <script defer src="molecular-topology.js?v=20261103responsive2"></script>
+    <script defer src="animation-storage.js?v=20261029pipeline4"></script>
+    <script defer src="binding-site-detection.js?v=1"></script>
+    <script defer src="binding-site-analysis.js?v=2"></script>
+    <script defer src="benchmark/features.js?v=uniprot-confidence-20261115"></script>
+    <script defer src="chunk-alignment.js?v=20261116-browser-export"></script>
     <link rel="stylesheet" href="em-data.css?v=11">
-    <script src="em-data.js?v=17"></script>
-    <script src="canvas-reference-preview.js?v=20261207-mmcif"></script>
-    <script src="gpu-performance.js?v=20261208-pair-probe"></script>
-    <script src="projection-progress.js?v=20261208-verified-tolerance"></script>
-    <script src="geometry-crosscheck.js?v=20261208-tolerance"></script>
-    <script src="projection-relaxation.js?v=20261208"></script>
-    <script src="projection-conflicts.js?v=20261208-anchors"></script>
-    <script src="gpu-preparation.js?v=20261208-pair-probe"></script>
-    <script id="appScript" src="script.js?v=20261208-pair-probe"></script>
-    <script src="benchmark/metrics.js?v=uniprot-benchmark"></script>
-    <script src="benchmark/bridge.js?v=20261116-chunk-test"></script>
-    <script src="session-pack.js?v=20261116-load-fix"></script>
-    <script src="sessions.js?v=20261130-restore-selection"></script>
-    <script src="batch/bridge.js?v=20261126-session-models"></script>
-    <script src="mobile-physics-sheet.js?v=2"></script>
-    <script src="edit-models-state.js?v=6"></script>
-    <script src="edit-models.js?v=23"></script>
-    <script src="how-confidence.js?v=4"></script>
-    <script src="how-gap-visuals.js?v=49"></script>
-    <script src="how-it-works.js?v=38"></script>
-    <script src="app-pages.js?v=20261208-about-links"></script>
+    <script defer src="em-data.js?v=17"></script>
+    <script defer src="canvas-reference-preview.js?v=20261207-mmcif"></script>
+    <script defer src="gpu-performance.js?v=20261208-pair-probe"></script>
+    <script defer src="projection-progress.js?v=20261208-verified-tolerance"></script>
+    <script defer src="geometry-crosscheck.js?v=20261208-tolerance"></script>
+    <script defer src="projection-relaxation.js?v=20261208"></script>
+    <script defer src="projection-conflicts.js?v=20261208-anchors"></script>
+    <script defer src="gpu-preparation.js?v=20261208-pair-probe"></script>
+    <script defer id="appScript" src="script.js?v=20261208-pair-probe"></script>
+    <script defer src="benchmark/metrics.js?v=uniprot-benchmark"></script>
+    <script defer src="benchmark/bridge.js?v=20261116-chunk-test"></script>
+    <script defer src="session-pack.js?v=20261116-load-fix"></script>
+    <script defer src="sessions.js?v=20261130-restore-selection"></script>
+    <script defer src="batch/bridge.js?v=20261126-session-models"></script>
+    <script defer src="mobile-physics-sheet.js?v=2"></script>
+    <script defer src="edit-models-state.js?v=6"></script>
+    <script defer src="edit-models.js?v=23"></script>
+    <script defer src="how-confidence.js?v=4"></script>
+    <script defer src="how-gap-visuals.js?v=49"></script>
+    <script defer src="how-it-works.js?v=38"></script>
+    <script defer src="app-pages.js?v=20261208-startup-errors"></script>
     <div id="simulationLoadingPopup" class="hidden" role="status" aria-live="polite"><div><i class="fa-solid fa-circle-notch fa-spin mr-2" aria-hidden="true"></i>Loading...</div></div>
 </body>
 </html>

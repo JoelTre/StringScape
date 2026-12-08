@@ -1,7 +1,11 @@
 // Hide the source layout until the paged interface has been assembled.
 document.documentElement.classList.add('app-layout-loading');
 document.addEventListener('error', event => {
-    if (event.target instanceof HTMLScriptElement && /\/app-pages\.js(?:\?|$)/.test(event.target.src)) document.documentElement.classList.remove('app-layout-loading');
+    if (event.target instanceof HTMLScriptElement && event.target.src && !event.target.src.includes('cloudflareinsights.com')) {
+        document.documentElement.dataset.appStartupFailed = 'true';
+        const status = document.getElementById('appStartupStatus');
+        if (status) { status.hidden = false; status.textContent = 'A modeller component failed to load. Please reload the page.'; }
+    }
 }, true);
 
 // Disable the browser's saved scroll position before it restores the page.
