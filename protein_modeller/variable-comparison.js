@@ -4,10 +4,13 @@
     const add=(names,type,level,unit='')=>names.split(' ').forEach(name=>metadata[name]={id:name,type,level,unit});
     add('chain chain-random protein-id uniform','categorical','chain');
     add('element side-chains','categorical','atom');
-    add('origin aligned membrane membrane-repelled charge secondary binding-sites binding-site-type','categorical','residue');
+    add('origin aligned membrane charge secondary binding-sites binding-site-type running-simulation ted-domains','categorical','residue');
     add('residue-index','continuous','residue','zero-based');
     add('hydrophobicity','continuous','residue','Kyte–Doolittle');
     add('plddt','continuous','residue','0–100');
+    add('local-confidence placement-2 placement-5','continuous','residue','0–1');
+    add('accessible-surface-area','continuous','residue','Å²');
+    add('steric-clashes','continuous','residue');
     add('pattern-variance','continuous','chain','Å');
     add('rotational-symmetry equivalent-protein-shape keyframe-difference difference af-difference','continuous','residue','Å');
     add('residue-speed','continuous','residue','Å/s');
@@ -17,7 +20,7 @@
     add('spring-strain','continuous','residue','fraction; mean of incident restraints');
     add('alpha-pae','continuous','residue','Å; mean PAE against other represented residues in the same AlphaFold chain');
     const featureNames='topological domain transmembrane intramembrane active-site binding-site signal transit region motif modified glycosylation disulfide';
-    featureNames.split(' ').forEach(name=>metadata['uniprot-'+name]={type:'categorical',level:'residue',unit:''});
+    featureNames.split(' ').forEach(name=>{const id='uniprot-'+name;metadata[id]={id,type:'categorical',level:'residue',unit:''};});
     function plan(x,y){
         const indexAxis=x.id==='residue-index'?'x':y.id==='residue-index'?'y':null;
         return {indexAxis,kind:indexAxis&&(indexAxis==='x'?y:x).type==='categorical'?'sequence':x.type==='continuous'&&y.type==='continuous'?'scatter':x.type==='categorical'&&y.type==='categorical'?'heatmap':'box',

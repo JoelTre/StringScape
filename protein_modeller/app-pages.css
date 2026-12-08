@@ -415,7 +415,7 @@ body.light-mode .model-overview #overviewBody > section { background:#fff; borde
 @media (max-width:600px) { .model-overview-heading { flex-direction:column; align-items:flex-start; } .model-overview-heading #overviewImageSection { flex:auto; } }
 
 .model-overview #overviewBody > .overview-detail { position:relative; overflow:hidden; padding:1.4rem 1.5rem; border-color:#334d64; background:linear-gradient(135deg,#14263a,#101b2d 72%); box-shadow:0 12px 28px #02061726; }
-.model-overview .overview-detail::before { content:""; position:absolute; inset:0 auto 0 0; width:4px; background:linear-gradient(135deg,#60a5fa 0%,#2eccbf 100%); }
+.model-overview .overview-detail::before { content:""; position:absolute; inset:0 auto 0 0; width:4px; background:#60a5fa; }
 .model-overview .overview-detail h2 { display:flex; align-items:center; gap:.7rem; margin:0 0 1rem; }
 .model-overview .overview-detail h2 i { display:grid; place-items:center; flex:none; width:2.2rem; height:2.2rem; border-radius:.7rem; color:#7dd3fc; background:#38bdf81c; font-size:.95rem; }
 .model-overview .overview-references h2 i { color:#c4b5fd; background:#a78bfa1c; }
@@ -550,8 +550,11 @@ body.light-mode .model-overview .overview-binding-summary-categories span { back
 body.light-mode .model-overview .overview-binding-summary-list li { border-color:#cbd5e180; }
 
 .viewer-model-actions { display:flex; flex-wrap:wrap; align-items:center; gap:.5rem; padding:.25rem 1.25rem 1rem .75rem; }
+.viewer-model-actions:has(#downloadMenu:not(.hidden)) { position:relative; z-index:1001; }
+#downloadMenu { position:fixed; z-index:1001; right:auto !important; bottom:auto !important; overflow:auto; }
 body:not(.awaiting-model-refinement) #homologyPhysicsSimulation:has(#groupSimulationStatus:not([style*="display: none"])) .viewer-model-actions { padding-top:1rem; }
 .viewer-model-action { display:inline-flex; align-items:center; gap:.4rem; padding:.375rem .625rem; border:0; border-radius:.6rem; background:#7c3aed; color:#fff; font-size:.75rem; line-height:1rem; font-weight:600; cursor:pointer; }
+.viewer-model-action[hidden] { display:none; }
 #complexAiRefresh { font-size:.75rem; line-height:1rem; }
 .viewer-model-action:hover { background:#6d28d9; }
 body.light-mode .viewer-model-action, body.light-mode .viewer-model-action:hover { background:#8849ee; color:#fff; }
@@ -560,8 +563,12 @@ body.awaiting-model-refinement #groupSimulationStatus { display:none !important;
 /* Viewer controls use the EM density curve's blue, adjusted for each theme. */
 body :is(#physicsRepresentationMenuButton, #physicsSelectionMenuButton, #physicsColorMenuButton, #gapScoresMenuButton, #viewSequencesButton, #gapScoresButton, #complexAiRefresh, #sideChainJiggleBtn, .viewer-model-action) { background:#0284c7; color:#fff; }
 body :is(#physicsRepresentationMenuButton, #physicsSelectionMenuButton, #physicsColorMenuButton, #gapScoresMenuButton, #viewSequencesButton, #gapScoresButton, #complexAiRefresh, #sideChainJiggleBtn, .viewer-model-action):hover { background:#0369a1; color:#fff; }
-body.light-mode :is(#physicsRepresentationMenuButton, #physicsSelectionMenuButton, #physicsColorMenuButton, #gapScoresMenuButton, #viewSequencesButton, #gapScoresButton, #complexAiRefresh, #sideChainJiggleBtn, .viewer-model-action) { background:#38bdf8; color:#000; }
-body.light-mode :is(#physicsRepresentationMenuButton, #physicsSelectionMenuButton, #physicsColorMenuButton, #gapScoresMenuButton, #viewSequencesButton, #gapScoresButton, #complexAiRefresh, #sideChainJiggleBtn, .viewer-model-action):hover { background:#0ea5e9; color:#000; }
+body.light-mode :is(#physicsRepresentationMenuButton, #physicsSelectionMenuButton, #physicsColorMenuButton, #gapScoresMenuButton, #viewSequencesButton, #gapScoresButton, #complexAiRefresh, #sideChainJiggleBtn, .viewer-model-action, #complexAiSend:not(:disabled)) { background:#28a9ed; color:#fff; }
+body.light-mode :is(#physicsRepresentationMenuButton, #physicsSelectionMenuButton, #physicsColorMenuButton, #gapScoresMenuButton, #viewSequencesButton, #gapScoresButton, #complexAiRefresh, #sideChainJiggleBtn, .viewer-model-action, #complexAiSend:not(:disabled)):hover { background:#098bcf; color:#fff; }
+body :is(#physicsRepresentationMenu, #physicsSelectionMenu, #physicsColorMenu, #gapScoresMenu) button[aria-pressed="true"] { background:#0284c7; color:#fff; }
+body.light-mode :is(#physicsRepresentationMenu, #physicsSelectionMenu, #physicsColorMenu, #gapScoresMenu) button[aria-pressed="true"] { background:#38bdf8; color:#000; }
+body #physicsColorMenu .color-menu-group h3 { color:#7dd3fc; }
+body.light-mode #physicsColorMenu .color-menu-group h3 { color:#0369a1; }
 
 /* Keep the spacing between wrapped viewer buttons consistent when panels are closed. */
 #viewerDisplayControls:has(~ #gapScoresPanel.hidden):has(~ #physicsSequencePanel.hidden) { padding-bottom:.5rem; }
@@ -744,11 +751,11 @@ body.light-mode .how-confidence .how-confidence-rule { background:#dbeaf3; }
 .how-scenario-heading h2, body.light-mode .how-scenario-heading h2 { color:#7dd3fc; font-size:clamp(1.9rem,4vw,2.7rem); line-height:1.15; font-weight:700; }
 body.light-mode .how-scenario-heading h2 { color:#0369a1; }
 /* Home actions use the scenario-heading blue, adjusted for each theme. */
-.app-info-links button, #loadBtn { background:#38bdf8; color:#082f49; }
-.app-info-links button:hover, #loadBtn:hover { background:#7dd3fc; }
-body.light-mode .app-info-links button, body.light-mode #loadBtn { background:#0284c7; color:#fff; }
-body.light-mode .app-info-links button:hover, body.light-mode #loadBtn:hover { background:#0369a1; }
-.app-info-links button { padding:.5rem 1rem; border-radius:.85rem; }
+.app-info-links button, .app-about-contact, #loadBtn { background:#38bdf8; color:#082f49; }
+.app-info-links button:hover, .app-about-contact:hover, #loadBtn:hover { background:#7dd3fc; }
+body.light-mode .app-info-links button, body.light-mode .app-about-contact, body.light-mode #loadBtn { background:#0284c7; color:#fff; }
+body.light-mode .app-info-links button:hover, body.light-mode .app-about-contact:hover, body.light-mode #loadBtn:hover { background:#0369a1; }
+.app-info-links button, .app-about-contact { padding:.5rem 1rem; border-radius:.85rem; }
 
 .how-hero h1 { font-size:clamp(2rem,4vw,2.75rem); line-height:1.15; }
 .how-hero p { font-size:1rem; }
@@ -763,10 +770,10 @@ body.light-mode .how-scenario-trigger:hover { background:#7dd3fc; color:#0c4a6e;
 .how-hero h1, .how-scenario-heading h2 { font-weight:700; }
 .how-scenario-menu button[aria-pressed=true] { background:#075985; color:#f0f9ff; }
 body.light-mode .how-scenario-menu button[aria-pressed=true] { background:#bae6fd; color:#0c4a6e; }
-.app-info-links button, #loadBtn { background:#075985; color:#f0f9ff; }
-.app-info-links button:hover, #loadBtn:hover { background:#0369a1; color:#f0f9ff; }
-body.light-mode .app-info-links button, body.light-mode #loadBtn { background:#bae6fd; color:#0c4a6e; }
-body.light-mode .app-info-links button:hover, body.light-mode #loadBtn:hover { background:#7dd3fc; color:#0c4a6e; }
+.app-info-links button, .app-about-contact, #loadBtn { background:#075985; color:#f0f9ff; }
+.app-info-links button:hover, .app-about-contact:hover, #loadBtn:hover { background:#0369a1; color:#f0f9ff; }
+body.light-mode .app-info-links button, body.light-mode .app-about-contact, body.light-mode #loadBtn { background:#bae6fd; color:#0c4a6e; }
+body.light-mode .app-info-links button:hover, body.light-mode .app-about-contact:hover, body.light-mode #loadBtn:hover { background:#7dd3fc; color:#0c4a6e; }
 .how-equations-toggle { display:inline-flex; align-items:center; padding:.55rem .85rem; margin-top:.75rem; border:0; border-radius:.6rem; background:#075985; color:#f0f9ff; font-size:.8rem; font-weight:600; cursor:pointer; }
 .how-equations-toggle:hover { background:#0369a1; }
 .how-equations-toggle:focus-visible { outline:3px solid #7dd3fc; outline-offset:2px; }

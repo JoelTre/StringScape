@@ -2382,7 +2382,7 @@
             const taxon = stringFileTaxon();
             const guidance = document.getElementById('referenceSpeciesGuidance');
             if (selected) {
-                guidance.textContent = `By default, this app will only use reference PDB structures from ${selected.name}. If you upload STRING files below, the app will use the best reference structures from any species.`;
+                guidance.textContent = '';
             } else if (taxon) {
                 const name = stringSpeciesCatalog[taxon]?.[0] || `taxon ${taxon}`;
                 guidance.textContent = `With no species selected, this app will only use reference PDB structures from ${name}, the species in your STRING files. AlphaFold models will be selected using the STRING files alignment search.`;
@@ -2743,7 +2743,7 @@
 // mmcifParsing.js start
         function parseMmCifCalpha(text,includeOther=true) {
             const tokens=cifTokens(text),records=MemoryData.recordBuilder(['atomName','element','x','y','z','occupancy','insertionCode','resName','chainId','resSeq','bFactor','groupPdb','polymerPosition']);
-            let next=tokens.next(),firstModel=null,title='';const polymerEntities=new Map(),chainEntities=new Map(),entityNames=new Map(),componentNames=new Map(),ligandEntities=new Set();
+            let next=tokens.next(),firstModel=null,title='';const polymerEntities=new Map(),chainEntities=new Map(),entityNames=new Map(),componentNames=new Map(),ligandEntities=new Set(),observedPolymerPositions=Object.create(null);
             while(!next.done){
                 if(next.value==='_struct.title'){next=tokens.next();title=next.value||'';next=tokens.next();continue;}
                 if(next.value!=='loop_'){next=tokens.next();continue;}
@@ -2775,6 +2775,8 @@
                     const atomName=get('label_atom_id','auth_atom_id');
                     const x=Number(get('Cartn_x')),y=Number(get('Cartn_y')),z=Number(get('Cartn_z'));
                     if(!atomName||![x,y,z].every(Number.isFinite))continue;
+                    const position=Number(get('label_seq_id'));
+                    if(atomChain&&Number.isInteger(position)&&position>0)(observedPolymerPositions[atomChain] ||= new Set()).add(position);
                     records.push({atomName,element:(get('type_symbol')||atomName.replace(/^[0-9]+/,'')[0]||'C').toUpperCase(),
                         x,y,z,occupancy:Number(get('occupancy')||1),insertionCode:get('pdbx_PDB_ins_code')||'',
                         resName:get('label_comp_id','auth_comp_id')||'UNK',chainId:get('label_asym_id','auth_asym_id')||'A',
@@ -2784,6 +2786,7 @@
             const ligandChains=new Set([...chainEntities].filter(([,entity])=>ligandEntities.has(entity)).map(([chain])=>chain));
             const chainNames=new Map([...chainEntities].map(([chain,entity])=>[chain,entityNames.get(entity)]).filter(([,name])=>name));
             const parsed=assembleStructureEntities(records.finish(),includeOther,title,ligandChains,chainNames,componentNames);
+            parsed.observedPolymerPositions=Object.fromEntries(Object.entries(observedPolymerPositions).map(([chain,positions])=>[chain,[...positions]]));
             for(const [chain,atoms] of Object.entries(parsed.chains)){
                 const monomers=polymerEntities.get(chainEntities.get(chain));if(!monomers||!atoms.length||atoms[0].entityType!=='protein')continue;
                 const length=Math.max(...monomers.keys());if(length!==monomers.size||length>100000)continue;
@@ -3250,9 +3253,9 @@
         const selectedStringFiles={sequence:null,aliases:null};
         const stringSequenceFile=()=>selectedStringFiles.sequence;
         const stringAliasesFile=()=>selectedStringFiles.aliases;
-        function selectStringFiles(input){
+        function selectStringFiles(input,files=input.files){
             let invalid=false,aliasesChanged=false;
-            for(const file of input.files){
+            for(const file of files){
                 if(/^\d+\.protein\.sequences\.v[\d.]+\.fa(?:\.gz)?$/i.test(file.name))selectedStringFiles.sequence=file;
                 else if(/^\d+\.protein\.aliases\.v[\d.]+\.txt(?:\.gz)?$/i.test(file.name)){
                     aliasesChanged=selectedStringFiles.aliases!==file;selectedStringFiles.aliases=file;
@@ -6383,7 +6386,7 @@
 // physicsSetup.js start
         let physicsSetupRevision=0,physicsSetupPending=false,physicsPreparationPreview=null;
         function createPreparationBackbonePreview(){
-            const scene=new THREE.Scene(),positions=[],colors=[],linePositions=[],lineColors=[];
+            const scene=new THREE.Scene(),positions=[],colors=[],linePositions=[],lineColors=[],lineIndices=[];
             scene.background=physicsScene.background;
             const scores=calculateStericClashScores(physicsNodes,stericClashRadius,rigidBodySimulation);
             for(let i=0;i<physicsNodes.length;i++){
@@ -6392,15 +6395,30 @@
                 const previous=physicsNodes[i-1];
                 if(previous&&previous.blockIdx===node.blockIdx&&node.res.entityType!=='other'){
                     linePositions.push(previous.x,previous.y,previous.z,node.x,node.y,node.z);
+                    lineIndices.push(i-1,i);
                     const previousColor=new THREE.Color(stericClashScoreColor(scores[i-1]));
                     lineColors.push(previousColor.r,previousColor.g,previousColor.b,color.r,color.g,color.b);
                 }
             }
             const geometry=(points,colour)=>{const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(points,3));g.setAttribute('color',new THREE.Float32BufferAttribute(colour,3));return g;};
-            scene.add(new THREE.Points(geometry(positions,colors),new THREE.PointsMaterial({size:1.7,vertexColors:true,sizeAttenuation:true})));
-            scene.add(new THREE.LineSegments(geometry(linePositions,lineColors),new THREE.LineBasicMaterial({vertexColors:true})));
+            const points=new THREE.Points(geometry(positions,colors),new THREE.PointsMaterial({size:1.7,vertexColors:true,sizeAttenuation:true}));
+            const lines=new THREE.LineSegments(geometry(linePositions,lineColors),new THREE.LineBasicMaterial({vertexColors:true}));
+            scene.add(points,lines);
             resetPhysicsCamera();autoFitPhysicsCamera();
-            return {scene};
+            return {scene,points,lines,lineIndices,lastUpdate:0};
+        }
+        function updatePreparationBackbonePreview(coordinates,scores,force=false){
+            const preview=physicsPreparationPreview;if(!preview||!coordinates||coordinates.length!==physicsNodes.length*3)return;
+            const now=performance.now();if(!force&&now-preview.lastUpdate<100)return;preview.lastUpdate=now;
+            const position=preview.points.geometry.getAttribute('position'),color=preview.points.geometry.getAttribute('color');
+            const linePosition=preview.lines.geometry.getAttribute('position'),lineColor=preview.lines.geometry.getAttribute('color');
+            for(let i=0;i<physicsNodes.length;i++){
+                const k=i*3,c=new THREE.Color(stericClashScoreColor(scores?.[i]??0));
+                position.setXYZ(i,coordinates[k],coordinates[k+1],coordinates[k+2]);color.setXYZ(i,c.r,c.g,c.b);
+            }
+            preview.lineIndices.forEach((index,i)=>{const k=index*3;linePosition.setXYZ(i,coordinates[k],coordinates[k+1],coordinates[k+2]);lineColor.setXYZ(i,color.getX(index),color.getY(index),color.getZ(index));});
+            position.needsUpdate=color.needsUpdate=linePosition.needsUpdate=lineColor.needsUpdate=true;
+            preview.points.geometry.computeBoundingSphere();preview.lines.geometry.computeBoundingSphere();
         }
         function disposePreparationBackbonePreview(preview){
             if(!preview)return;
@@ -6420,6 +6438,7 @@
             rotationalSymmetryGroups=[];helicalSymmetryGroups=[];
             if(rotationalSymmetryAxes){physicsScene?.remove(rotationalSymmetryAxes);rotationalSymmetryAxes.traverse(item=>{item.geometry?.dispose();item.material?.dispose();});rotationalSymmetryAxes=null;}
             patternExtensionCounts.clear();patternExtensionUnits=0;detectedExtensionPatterns=[];renderBuildPatternStats([],true);
+            document.getElementById('extendPatternsAiBtn')?.setAttribute('hidden','');
             disposePhysicsSimulationWorker();
             cancelPendingSimulationRender();
             singleChainRotations.clear();spinPhases.clear();spinLastTime=null;document.getElementById('singleChainRotationsRows')?.removeAttribute('data-signature');
@@ -8847,7 +8866,7 @@
         // simulation starts. A dedicated worker keeps preparation responsive and
         // publishes each completed iteration so the deadline can retain progress.
         function projectionClashDistribution(nodes,radius){
-            const scores=new Float32Array(nodes.length);let clashes=0;
+            const scores=new Float32Array(nodes.length);let clashes=0,movableOverlapSquared=0;
             forEachNearbyPhysicsPair(nodes,Math.max(radius,radius*(2.2/MIN_RESIDUE_DIST)),(i,j)=>{
                 const a=nodes[i],b=nodes[j];
                 if(a.blockIdx===b.blockIdx&&(Math.abs(i-j)===1||a.res.entityType==='other'))return;
@@ -8855,11 +8874,12 @@
                 const distance=Math.hypot(a.x-b.x,a.y-b.y,a.z-b.z);
                 if(distance>=limit-.001)return;
                 clashes++;const overlap=Math.max(0,Math.min(1,(limit-distance)/limit));
+                if(!a.locked||!b.locked)movableOverlapSquared+=(limit-distance)**2;
                 scores[i]=Math.max(scores[i],overlap);scores[j]=Math.max(scores[j],overlap);
             });
             const bins=new Uint32Array(20);
             for(const score of scores)if(score>0)bins[Math.min(19,Math.floor(score*20))]++;
-            return {clashes,bins:Array.from(bins),scores};
+            return {clashes,bins:Array.from(bins),scores,movableOverlapSquared};
         }
         async function refineInitialGeometry(generation,revision){
             const nodes=physicsNodes,combined=typeof multiReferenceBuild!=='undefined'&&multiReferenceBuild?.kind==='combined';
@@ -8870,6 +8890,144 @@
             const input=nodes.map((node,i)=>({x:node.x,y:node.y,z:node.z,blockIdx:node.blockIdx,
                 res:{entityType:node.res.entityType},locked:!combined&&Boolean(node.referenceLockTarget),
                 target:node.res.entityType==='nucleotide'?backboneRestLength(i):BACKBONE_BOND_LEN}));
+            const measurement=globalThis.GpuPerformance?.start({label,nodeCount:input.length,lockedNodeCount:input.filter(n=>n.locked).length,
+                nonProteinNodeCount:input.filter(n=>n.res.entityType==='other').length,stericRadius:stericClashRadius});
+            const identities=nodes.map(node=>{const atom=(node.idx2!=null?node.res.atoms2?.[node.idx2]:null)||(node.idx1!=null?node.res.atoms1?.[node.idx1]:null);
+                return {chain:node.res.c1??atom?.chainId??null,residueNumber:atom?.resSeq??null,insertionCode:atom?.insertionCode??atom?.sourceAtoms?.[0]?.insertionCode??null,residueName:atom?.resName??null};});
+            const initialPositions=input.map(n=>({x:n.x,y:n.y,z:n.z}));
+            let initialConflicts=null;
+            const captureConflicts=(stage,data)=>{
+                if(!measurement||!globalThis.ProjectionConflicts)return;
+                const start=performance.now();
+                try{const result=globalThis.ProjectionConflicts.analyze(data,stericClashRadius,MIN_RESIDUE_DIST,identities,initialConflicts);
+                    if(stage==='initial')initialConflicts=result;
+                    if(stage!=='initial'){
+                        const distance=i=>Math.hypot(data[i].x-initialPositions[i].x,data[i].y-initialPositions[i].y,data[i].z-initialPositions[i].z);
+                        let count=0,sum=0,max=0,movedOverOneAngstrom=0;
+                        data.forEach((node,i)=>{if(node.locked)return;const d=distance(i);count++;sum+=d;max=Math.max(max,d);if(d>=1)movedOverOneAngstrom++;});
+                        result.report.displacement={movableCount:count,meanAngstrom:count?sum/count:0,maxAngstrom:max,movedOverOneAngstrom};
+                        for(const kind of ['clashes','backbone'])for(const item of result.report[kind].items){item.first.displacementFromInitialAngstrom=distance(item.first.index);item.second.displacementFromInitialAngstrom=distance(item.second.index);}
+                    }
+                    (measurement.conflicts??={version:1})[stage]=result.report;
+                }catch(error){(measurement.conflicts??={version:1})[stage]={error:String(error.message||error)};}
+                finally{measurement.conflictDiagnosticsWallMs=(measurement.conflictDiagnosticsWallMs||0)+performance.now()-start;}
+            };
+            captureConflicts('initial',input);
+            const measureGeometry=(data,includeDistribution=false,includeThresholdDiagnostics=false)=>{
+                let clashes=0,maxError=0,backboneDeviations=0,overlapSquared=0,backboneSquared=0,allClashes=0;
+                const scores=includeDistribution?new Float32Array(data.length):null;
+                const nearClashThreshold=includeThresholdDiagnostics?{within0001Angstrom:0,within001Angstrom:0,within01Angstrom:0}:null;
+                const nearClashPairs=includeThresholdDiagnostics?[]:null;
+                forEachNearbyPhysicsPair(data,Math.max(stericClashRadius,stericClashRadius*(2.2/MIN_RESIDUE_DIST))+(includeThresholdDiagnostics ? .01 : 0),(i,j)=>{
+                    const a=data[i],b=data[j],other=a.res.entityType==='other'||b.res.entityType==='other';
+                    if(a.blockIdx===b.blockIdx&&(Math.abs(i-j)===1||other))return;
+                    const limit=other?stericClashRadius*(2.2/MIN_RESIDUE_DIST):stericClashRadius;
+                    const distance=Math.hypot(a.x-b.x,a.y-b.y,a.z-b.z);
+                    if(nearClashThreshold&&!(a.locked&&b.locked)){const cutoff=limit-.001,difference=Math.abs(distance-cutoff);if(difference<=.0001)nearClashThreshold.within0001Angstrom++;if(difference<=.001){nearClashThreshold.within001Angstrom++;if(nearClashPairs.length<5000)nearClashPairs.push({i,j,cpuClash:distance<cutoff,cpuDistanceAngstrom:distance,cutoffAngstrom:cutoff});}if(difference<=.01)nearClashThreshold.within01Angstrom++;}
+                    if(distance>=limit-.001)return;
+                    if(scores){allClashes++;const overlap=Math.max(0,Math.min(1,(limit-distance)/limit));scores[i]=Math.max(scores[i],overlap);scores[j]=Math.max(scores[j],overlap);}
+                    if(!(a.locked&&b.locked)){clashes++;overlapSquared+=(limit-distance)**2;}
+                });
+                for(let i=0;i+1<data.length;i++){const a=data[i],b=data[i+1];if(a.blockIdx!==b.blockIdx||a.res.entityType==='other'||(a.locked&&b.locked))continue;
+                    const error=Math.abs(Math.hypot(a.x-b.x,a.y-b.y,a.z-b.z)-a.target);backboneSquared+=error*error;maxError=Math.max(maxError,error);if(error>=.005)backboneDeviations++;}
+                let distribution=null;if(scores){const bins=new Uint32Array(20);for(const score of scores)if(score>0)bins[Math.min(19,Math.floor(score*20))]++;distribution={clashes:allClashes,bins:Array.from(bins),scores};}
+                return {clashes,maxError,backboneDeviations,overlapSquared,backboneSquared,objective:overlapSquared+4*backboneSquared,distribution,...(nearClashThreshold?{nearClashThreshold,nearClashPairs}:{})};
+            };
+            let usedGpuCheckpoint=false;
+            // GPU projection is accepted only after the existing CPU geometry
+            // checks confirm convergence. Unsupported cases and failures retain
+            // the original worker implementation and original coordinates.
+            if(globalThis.GpuPreparation){
+                const trial=input.map(n=>({...n,res:{...n.res}}));
+                let gpuDistribution=null,bestGpu=null,bestCpuVerifiedGpu=null,baseline=null,gpuProgress=null,lastGpuAccepted=false,gpuValidationEnabled=true,validationCount=0,pendingPairProbe=null;
+                const loadTrial=coordinates=>{for(let i=0;i<trial.length;i++)if(!trial[i].locked){trial[i].x=coordinates[i*3];trial[i].y=coordinates[i*3+1];trial[i].z=coordinates[i*3+2];}};
+                let gpu;
+                try{gpu=await globalThis.GpuPreparation.prepare(input,stericClashRadius,{
+                    metrics:measurement?.gpu,
+                    otherRadius:stericClashRadius*(2.2/MIN_RESIDUE_DIST),
+                    cancelled:()=>generation!==modelBuildGeneration||revision!==physicsSetupRevision||nodes!==physicsNodes,
+                    stalled:(iteration,phase)=>gpuProgress?.stalled(iteration,phase==='projection'?24:48)??false,
+                    candidateSelected:()=>lastGpuAccepted,
+                    currentCheckpoint:()=>bestGpu?.coordinates,
+                    takePairProbe:()=>{const probe=pendingPairProbe;pendingPairProbe=null;return probe;},
+                    receivePairProbe:(probe,result)=>{
+                        probe.comparison.pairProbe={status:result.status,reason:result.reason??null,candidates:probe.pairs.length,truncated:probe.truncated,
+                            confirmedDifferences:(result.differences||[]).map(item=>({...item,first:identities[item.i],second:identities[item.j]}))};
+                        const explanation=globalThis.GeometryCrosscheck.explainCountDifference(probe.comparison.differences.clashes,probe,result);
+                        probe.comparison.pairProbe.explainedCountDifference=explanation.explained;
+                        if(!explanation.acceptable){
+                            gpuValidationEnabled=false;probe.comparison.passed=false;probe.comparison.failed.push('unexplainedClashDifference');
+                            if(measurement)measurement.gpu.geometryValidationFallback=`Unexplained GPU count difference at iteration ${probe.comparison.iteration}`;
+                        }
+                    },
+                    phaseChanged:(iteration)=>{gpuProgress?.resetStall(iteration);return bestGpu?.coordinates;},
+                    check:(coordinates,iteration,phase,gpuGeometry)=>{
+                        if(!baseline){baseline=measureGeometry(trial);gpuProgress=globalThis.ProjectionProgress.create(baseline);if(measurement){measurement.gpu.initialClashes=baseline.clashes;measurement.gpu.initialMaxBackboneErrorAngstrom=baseline.maxError;measurement.gpu.initialObjective=baseline.objective;}}
+                        loadTrial(coordinates);validationCount++;
+                        let result=gpuValidationEnabled&&gpuGeometry?gpuGeometry:null;
+                        // Periodically compare the GPU's float32 measurements
+                        // with the CPU's complete spatial-grid calculation.
+                        if(!result||validationCount===1||validationCount%8===0){
+                            const cpu=measureGeometry(trial,true,Boolean(result));
+                            if(result){const comparison=globalThis.GeometryCrosscheck.compare(result,cpu,iteration);if(measurement)(measurement.gpu.geometryCrossChecks??=[]).push(comparison);
+                              if(Number.isFinite(comparison.differences.clashes)&&comparison.differences.clashes!==0)pendingPairProbe={comparison,pairs:cpu.nearClashPairs,truncated:cpu.nearClashThreshold.within001Angstrom>cpu.nearClashPairs.length};
+                              if(!comparison.passed){gpuValidationEnabled=false;if(measurement)measurement.gpu.geometryValidationFallback=`CPU cross-check differed at iteration ${iteration}`;}
+                            }
+                            delete cpu.nearClashPairs;
+                            result=cpu;
+                        }
+                        const {distribution,...geometry}=result,{clashes,maxError}=geometry;
+                        lastGpuAccepted=gpuProgress.consider(geometry,iteration);
+                        if(lastGpuAccepted)bestGpu={coordinates,iteration,phase,...geometry};
+                        if(lastGpuAccepted&&result!==gpuGeometry)bestCpuVerifiedGpu=bestGpu;
+                        if(measurement)measurement.gpu.lastValidation={remainingMovableClashes:clashes,maxBackboneErrorAngstrom:maxError,overlapSquared:geometry.overlapSquared,backboneSquared:geometry.backboneSquared,objective:geometry.objective,geometryBackend:result===gpuGeometry?'GPU':'CPU'};
+                        gpuDistribution=distribution;
+                        if(lastGpuAccepted&&physicsPreparationPreview)updatePreparationBackbonePreview(Float64Array.from(trial.flatMap(n=>[n.x,n.y,n.z])),gpuDistribution.scores);
+                        globalThis.ProjectionStats?.add(distributionRecord,gpuDistribution);
+                        return !clashes&&maxError<.005;
+                    }
+                });}catch(error){if(measurement){measurement.status='Cancelled';measurement.totalWallMs=performance.now()-started;}globalThis.ProjectionStats?.finish(distributionRecord,'Cancelled');globalThis.BuildTimeline?.end(row,'Cancelled');throw error;}
+                if(generation!==modelBuildGeneration||revision!==physicsSetupRevision||nodes!==physicsNodes){if(measurement){measurement.status='Cancelled';measurement.totalWallMs=performance.now()-started;}globalThis.ProjectionStats?.finish(distributionRecord,'Cancelled');globalThis.BuildTimeline?.end(row,'Cancelled');throw new DOMException('Build superseded','AbortError');}
+                // Never commit a GPU candidate without an independent CPU check.
+                if(gpu){loadTrial(gpu.coordinates);const verified=measureGeometry(trial);if(verified.clashes||verified.maxError>=.005){if(measurement)measurement.gpu.finalVerification='GPU convergence did not pass CPU verification';gpu=null;}else if(measurement)measurement.gpu.finalVerification='Passed';}
+                if(bestGpu){loadTrial(bestGpu.coordinates);const verified=measureGeometry(trial),check=globalThis.ProjectionProgress.create(baseline);
+                    if(!check.consider(verified,bestGpu.iteration)||Math.abs(verified.clashes-bestGpu.clashes)>1||verified.clashes>gpuProgress.maxAllowedClashes||
+                        verified.maxError>gpuProgress.maxAllowedBackbone||Math.abs(verified.maxError-bestGpu.maxError)>.0002||Math.abs(verified.objective-bestGpu.objective)>.05||
+                        (bestCpuVerifiedGpu&&verified.objective>bestCpuVerifiedGpu.objective+.0001)){
+                        if(measurement){measurement.gpu.checkpointVerification='Latest checkpoint rejected by CPU verification';measurement.gpu.rejectedCheckpoint={iteration:bestGpu.iteration,gpuClashes:bestGpu.clashes,cpuClashes:verified.clashes,gpuMaxBackboneError:bestGpu.maxError,cpuMaxBackboneError:verified.maxError,gpuObjective:bestGpu.objective,cpuObjective:verified.objective};}
+                        bestGpu=bestCpuVerifiedGpu;
+                        if(bestGpu&&measurement){measurement.gpu.checkpointVerification='Using earlier CPU-verified GPU checkpoint';measurement.gpu.verifiedCheckpointIteration=bestGpu.iteration;}
+                    }else{if(measurement){measurement.gpu.checkpointCountDifference=verified.clashes-bestGpu.clashes;measurement.gpu.checkpointVerification='Passed';}bestGpu={...bestGpu,...verified};}}
+                if(gpu){
+                    for(let i=0;i<nodes.length;i++)if(!input[i].locked){nodes[i].x=gpu.coordinates[i*3];nodes[i].y=gpu.coordinates[i*3+1];nodes[i].z=gpu.coordinates[i*3+2];}
+                    captureConflicts('final',input.map((n,i)=>({...n,x:nodes[i].x,y:nodes[i].y,z:nodes[i].z})));
+                    globalThis.DeveloperLog?.record(`${label} · Pre-simulation clash projection: GPU converged; ${gpu.iteration} repeats; 0 unresolved movable clashes; 0 unresolved backbone distances`);
+                    globalThis.ProjectionStats?.finish(distributionRecord,'Converged');
+                    globalThis.BuildTimeline?.end(row,'Converged');
+                    if(measurement){measurement.status='Converged';measurement.backend='GPU';measurement.totalWallMs=performance.now()-started;}
+                    return {reason:'Converged',remaining:0,backboneDeviations:0};
+                }
+                if(bestGpu?.phase==='coupled'){
+                    const gpuReason=measurement?.gpu.reason||'GPU progress stopped';
+                    for(let i=0;i<nodes.length;i++)if(!input[i].locked){nodes[i].x=bestGpu.coordinates[i*3];nodes[i].y=bestGpu.coordinates[i*3+1];nodes[i].z=bestGpu.coordinates[i*3+2];}
+                    captureConflicts('final',input.map((n,i)=>({...n,x:nodes[i].x,y:nodes[i].y,z:nodes[i].z})));
+                    globalThis.DeveloperLog?.record(`${label} · Pre-simulation clash projection: ${gpuReason}; selected ${bestGpu.phase} repeat ${bestGpu.iteration}; ${bestGpu.clashes} unresolved movable clashes; ${bestGpu.backboneDeviations} backbone deviations`);
+                    globalThis.ProjectionStats?.finish(distributionRecord,gpuReason);globalThis.BuildTimeline?.end(row,gpuReason);
+                    if(measurement){measurement.status=gpuReason;measurement.backend='GPU';measurement.totalWallMs=performance.now()-started;measurement.gpu.status='Selected (partial)';measurement.gpu.selectedPhase=bestGpu.phase;measurement.gpu.usedIteration=bestGpu.iteration;measurement.gpu.selectedObjective=bestGpu.objective;}
+                    return {reason:gpuReason,remaining:bestGpu.clashes,backboneDeviations:bestGpu.backboneDeviations};
+                }
+                if(bestGpu){
+                    usedGpuCheckpoint=true;
+                    for(let i=0;i<input.length;i++)if(!input[i].locked){input[i].x=bestGpu.coordinates[i*3];input[i].y=bestGpu.coordinates[i*3+1];input[i].z=bestGpu.coordinates[i*3+2];}
+                    if(measurement){measurement.gpu.usedForCpuPreparation=true;measurement.gpu.usedIteration=bestGpu.iteration;measurement.gpu.selectedObjective=bestGpu.objective;}
+                    captureConflicts('gpuCheckpoint',input);
+                }
+            }
+            // After a GPU checkpoint, probe the original CPU projection briefly;
+            // do not repeat a long pass when it cannot improve the result.
+            const cpuBaseline=measureGeometry(input),cpuProgress=globalThis.ProjectionProgress.create(cpuBaseline,usedGpuCheckpoint?8:48);
+            let bestCpu={iteration:0,clashes:cpuBaseline.clashes,fixed:0,backboneDeviations:cpuBaseline.backboneDeviations,maxBackboneError:cpuBaseline.maxError,
+                coordinates:Float64Array.from(input.flatMap(n=>[n.x,n.y,n.z]))},lastCpuIteration=0;
             const source=`let physicsNodes=[],stericClashRadius,rigidBodySimulation=false;
                 const BACKBONE_BOND_LEN=${BACKBONE_BOND_LEN},MIN_RESIDUE_DIST=${MIN_RESIDUE_DIST};
                 const backboneRestLength=i=>physicsNodes[i].target;
@@ -8877,6 +9035,7 @@
                 ${projectPhysicsGroupClashesUncached.toString()}
                 ${forEachNearbyPhysicsPair.toString()}
                 ${projectionClashDistribution.toString()}
+                ${globalThis.ProjectionRelaxation.optimize.toString()}
                 self.onmessage=({data})=>{
                     try{
                         physicsNodes=data.nodes;stericClashRadius=data.radius;
@@ -8889,23 +9048,32 @@
                         const initialStats={captureClashPairs:true};
                         const initialClashes=projectPhysicsGroupClashes(group,0,initialStats),initialPairs=initialStats.clashPairs;
                         self.postMessage({initialClashes});
+                        const coupled=optimize(physicsNodes,stericClashRadius,MIN_RESIDUE_DIST);
+                        if(coupled.changed){
+                            const stats={captureClashPairs:true},clashes=projectPhysicsGroupClashes(group,0,stats),distribution=projectionClashDistribution(physicsNodes,stericClashRadius);
+                            let fixed=0,backboneDeviations=0;for(const pair of initialPairs)if(!stats.clashPairs.has(pair))fixed++;
+                            for(const i of bonds){const a=physicsNodes[i],b=physicsNodes[i+1];if(Math.abs(Math.hypot(b.x-a.x,b.y-a.y,b.z-a.z)-a.target)>=.005)backboneDeviations++;}
+                            const coordinates=new Float64Array(physicsNodes.length*3);physicsNodes.forEach((n,i)=>{coordinates[i*3]=n.x;coordinates[i*3+1]=n.y;coordinates[i*3+2]=n.z;});
+                            self.postMessage({command:'coupled',coupled,iteration:0,clashes,fixed,backboneDeviations,maxBackboneError:coupled.current.maxError,
+                                overlapSquared:coupled.current.overlapSquared,backboneSquared:coupled.current.backboneSquared,distribution,coordinates},[coordinates.buffer,distribution.scores.buffer]);
+                        }else self.postMessage({command:'coupled',coupled});
                         for(let iteration=1;iteration<=192;iteration++){
                             const stats={repeats:0,captureClashPairs:true};const clashes=projectPhysicsGroupClashes(group,1,stats);
                             const distribution=projectionClashDistribution(physicsNodes,stericClashRadius);
-                            let backboneDeviations=0,maxBackboneError=0;
+                            let backboneDeviations=0,maxBackboneError=0,backboneSquared=0;
                             for(const i of bonds){const a=physicsNodes[i],b=physicsNodes[i+1];
                                 const error=Math.abs(Math.hypot(b.x-a.x,b.y-a.y,b.z-a.z)-a.target);
-                                if(error>=.005)backboneDeviations++;maxBackboneError=Math.max(maxBackboneError,error);}
+                                if(error>=.005)backboneDeviations++;maxBackboneError=Math.max(maxBackboneError,error);backboneSquared+=error*error;}
                             const remainingPairs=stats.clashPairs;
                             let fixed=0;for(const pair of initialPairs)if(!remainingPairs.has(pair))fixed++;
                             const coordinates=new Float64Array(physicsNodes.length*3);
                             physicsNodes.forEach((node,i)=>{coordinates[i*3]=node.x;coordinates[i*3+1]=node.y;coordinates[i*3+2]=node.z;});
-                            self.postMessage({iteration,clashes,fixed,backboneDeviations,maxBackboneError,distribution,converged:Boolean(stats.converged),coordinates},[coordinates.buffer,distribution.scores.buffer]);
+                            self.postMessage({iteration,clashes,fixed,backboneDeviations,maxBackboneError,backboneSquared,overlapSquared:distribution.movableOverlapSquared,distribution,converged:Boolean(stats.converged),coordinates},[coordinates.buffer,distribution.scores.buffer]);
                             if(stats.converged)break;
                         }
                     }catch(error){self.postMessage({error:error.message});}
                 };`;
-            let worker,url,timer,poll,latest=null,initialClashes=null,reason='Failed';
+            let worker,url,timer,poll,latest=null,initialClashes=null,reason='Failed',coupledMetrics=null;const cpuStarted=performance.now(),cpuCandidates=[];
             try{
                 url=URL.createObjectURL(new Blob([source],{type:'text/javascript'}));worker=new Worker(url);
                 await new Promise((resolve,reject)=>{
@@ -8916,20 +9084,37 @@
                     worker.onmessage=({data})=>{
                         if(data.error){reject(new Error(data.error));return;}
                         if(data.initialClashes!==undefined){initialClashes=data.initialClashes;return;}
-                        latest=data;
+                        if(data.command==='coupled'){
+                            coupledMetrics=data.coupled;
+                            if(data.coordinates){
+                                if(cpuProgress.consider({clashes:data.clashes,maxError:data.maxBackboneError,overlapSquared:data.overlapSquared,backboneSquared:data.backboneSquared,objective:data.overlapSquared+4*data.backboneSquared},0))bestCpu=latest=data;
+                                coupledMetrics.selected=latest===data;if(coupledMetrics.selected)updatePreparationBackbonePreview(data.coordinates,data.distribution.scores,true);
+                                globalThis.ProjectionStats?.add(distributionRecord,data.distribution);
+                            }
+                            return;
+                        }
+                        lastCpuIteration=data.iteration;
+                        const selected=cpuProgress.consider({clashes:data.clashes,maxError:data.maxBackboneError,overlapSquared:data.overlapSquared,backboneSquared:data.backboneSquared,objective:data.overlapSquared+4*data.backboneSquared},data.iteration);if(selected)bestCpu=data;
+                        cpuCandidates.push({iteration:data.iteration,clashes:data.clashes,maxBackboneErrorAngstrom:data.maxBackboneError,overlapSquared:data.overlapSquared,backboneSquared:data.backboneSquared,objective:data.overlapSquared+4*data.backboneSquared,decision:cpuProgress.lastDecision});
+                        latest=bestCpu;
+                        if(selected)updatePreparationBackbonePreview(data.coordinates,data.distribution.scores);
                         globalThis.ProjectionStats?.add(distributionRecord,data.distribution);
-                        if(data.converged)finish('Converged');else if(data.iteration>=192)finish('Repeat limit');
+                        if(data.converged)finish('Converged');else if(cpuProgress.stalled(data.iteration))finish('Progress stalled');else if(data.iteration>=192)finish('Repeat limit');
                     };
                     worker.postMessage({nodes:input,radius:stericClashRadius});
                 });
                 if(generation!==modelBuildGeneration||revision!==physicsSetupRevision||nodes!==physicsNodes)throw new DOMException('Build superseded','AbortError');
                 if(latest)for(let i=0;i<nodes.length;i++){nodes[i].x=latest.coordinates[i*3];nodes[i].y=latest.coordinates[i*3+1];nodes[i].z=latest.coordinates[i*3+2];}
                 if(!latest)throw new Error('Clash projection did not return prepared coordinates.');
+                captureConflicts('final',input.map((n,i)=>({...n,x:nodes[i].x,y:nodes[i].y,z:nodes[i].z})));
                 const remaining=latest?.clashes??initialClashes;
                 const fixed=latest?.fixed??(initialClashes===null?null:0);
-                globalThis.DeveloperLog?.record(`${label} · Pre-simulation clash projection: ${reason}; ${latest?.iteration??0} repeats; ${initialClashes??'unknown'} initial clashes; ${fixed??'unknown'} initial clashes fixed; ${remaining??'unknown'} unresolved clashes; ${latest?.backboneDeviations??'unknown'} unresolved backbone distances; maximum backbone error ${latest?.maxBackboneError?.toFixed(3)??'unknown'} Å`);
+                globalThis.DeveloperLog?.record(`${label} · Pre-simulation clash projection: ${reason}; ${lastCpuIteration} repeats; selected repeat ${latest?.iteration??0}; ${initialClashes??'unknown'} initial clashes; ${fixed??'unknown'} initial clashes fixed; ${remaining??'unknown'} unresolved clashes; ${latest?.backboneDeviations??'unknown'} unresolved backbone distances; maximum backbone error ${latest?.maxBackboneError?.toFixed(3)??'unknown'} Å`);
                 return {reason,remaining,backboneDeviations:latest.backboneDeviations};
             }finally{
+                if(measurement){measurement.status=reason;measurement.backend=measurement.gpu.usedForCpuPreparation?'GPU + CPU':'CPU';measurement.totalWallMs=performance.now()-started;
+                    measurement.cpu={status:reason,wallMs:performance.now()-cpuStarted,iterations:lastCpuIteration,selectedIteration:latest?.iteration??null,initialClashes,remainingClashes:latest?.clashes??null,initialObjective:cpuBaseline.objective,selectedObjective:cpuProgress.best.objective,selectedOverlapSquared:cpuProgress.best.overlapSquared,selectedBackboneSquared:cpuProgress.best.backboneSquared,
+                        initialClashesFixed:latest?.fixed??null,backboneDeviations:latest?.backboneDeviations??null,maxBackboneErrorAngstrom:latest?.maxBackboneError??null,coupled:coupledMetrics,candidates:cpuCandidates};}
                 clearTimeout(timer);clearInterval(poll);worker?.terminate();if(url)URL.revokeObjectURL(url);
                 globalThis.ProjectionStats?.finish(distributionRecord,reason);
                 globalThis.BuildTimeline?.end(row,reason);
@@ -13019,7 +13204,7 @@
                 return [...groups.values()];
             });
         }
-        function chimeraMappingWarning(records) {
+        function chimeraMappingWarning(records, files = (typeof multiReferenceBuild!=='undefined'&&multiReferenceBuild?.files?.length?multiReferenceBuild.files:referenceFiles)) {
             const fusionWarnings = [], engineeredWarnings = [], mappingWarnings = [];
             for (const record of records || []) {
                 const clues = [];
@@ -13029,23 +13214,37 @@
                 if (clues.length) fusionWarnings.push(`${label} (${clues.join('; ')})`);
                 const length = record.sequence?.length || 0;
                 const ranges = record.siftsRanges || [];
+                const file=files?.find(file=>String(file.pdbId).toUpperCase()===String(record.pdbId).toUpperCase());
+                const observed=file?.parsed?.observedPolymerPositions;
+                if(observed)for(const chain of record.chains||[]){
+                    const positions=new Set(observed[chain]||[]),features=new Map();
+                    for(const range of record.engineeredRanges||[]){
+                        if(!Number.isInteger(range.start)||!Number.isInteger(range.end))continue;
+                        const name=range.name||'engineered sequence';
+                        for(let i=range.start;i<=range.end;i++)if(positions.has(i)){if(!features.has(name))features.set(name,new Set());features.get(name).add(i);}
+                    }
+                    for(const [name,values] of features){
+                        const sorted=[...values].sort((a,b)=>a-b),spans=[];
+                        for(const position of sorted){const last=spans[spans.length-1];if(last&&position===last[1]+1)last[1]=position;else spans.push([position,position]);}
+                        engineeredWarnings.push(`${record.pdbId || 'Reference'} ${chain}: ${sorted.length} ${name} ${sorted.length===1?'residue has':'residues have'} atomic coordinates (deposited sequence ${spans.map(([a,b])=>a===b?String(a):`${a}–${b}`).join(', ')})`);
+                    }
+                }
                 if (length && ranges.length) {
                     const covered = new Uint8Array(length);
                     for (const range of ranges) covered.fill(1, range.start - 1, range.end);
-                    const annotated = new Uint8Array(length), descriptions = new Set();
+                    const annotated = new Uint8Array(length);
                     for (const range of record.engineeredRanges || []) {
                         if (!Number.isInteger(range.start) || !Number.isInteger(range.end) || range.start < 1 || range.end > length || range.end < range.start) continue;
-                        for (let i = range.start - 1; i < range.end; i++) if (!covered[i]) { annotated[i] = 1; descriptions.add(range.name); }
+                        for (let i = range.start - 1; i < range.end; i++) if (!covered[i]) annotated[i] = 1;
                     }
-                    let engineered = 0, unknown = 0;
-                    for (let i = 0; i < length; i++) if (!covered[i]) { if (annotated[i]) engineered++; else unknown++; }
-                    if (engineered) engineeredWarnings.push(`${label}: ${engineered} unmapped ${engineered === 1 ? 'residue is' : 'residues are'} annotated as ${[...descriptions].join(', ')}`);
+                    let unknown = 0;
+                    for (let i = 0; i < length; i++) if (!covered[i]&&!annotated[i]) unknown++;
                     if (unknown >= 30 && unknown / length >= .2) mappingWarnings.push(`${label}: ${unknown} of ${length} deposited residues have no SIFTS UniProt mapping or engineered-sequence annotation`);
                 }
             }
             return [
                 fusionWarnings.length ? `Possible fusion: ${fusionWarnings.join('. ')}. These are clues, not proof of a fusion. The selected targets may not represent the entire deposited protein.` : '',
-                engineeredWarnings.length ? `Engineered sequence not mapped to UniProt: ${engineeredWarnings.join('. ')}. These residues may not be represented in the selected target model.` : '',
+                engineeredWarnings.length ? `Engineered sequence with atomic coordinates: ${engineeredWarnings.join('. ')}. These residues may not be represented in the selected target model.` : '',
                 mappingWarnings.length ? `Incomplete UniProt mapping: ${mappingWarnings.join('. ')}. The selected targets may not represent the entire deposited protein.` : ''
             ].filter(Boolean).join('\n\n');
         }
@@ -13719,6 +13918,7 @@
             if(rotationalSymmetryAxes){physicsScene?.remove(rotationalSymmetryAxes);rotationalSymmetryAxes.traverse(item=>{item.dispose?.();item.geometry?.dispose();item.material?.dispose();});rotationalSymmetryAxes=null;}
             resetNucleicExtensions();
             disposePatternExtensions();patternExtensionUnits=0;patternExtensionCounts.clear();detectedExtensionPatterns=[];renderBuildPatternStats([],true);
+            document.getElementById('extendPatternsAiBtn')?.setAttribute('hidden','');
             document.getElementById('physicsPatternExtensionControl')?.classList.add('hidden');
             const extensionHost=document.getElementById('physicsPatternExtensionControl');
             if(extensionHost){extensionHost.replaceChildren();delete extensionHost.dataset.patternKeys;}
@@ -13855,6 +14055,7 @@
                 dialog.showModal();
             });
         }
+        let sharedUrlReferences = null;
         async function loadModelPair(pdbId1, pdbId2Raw, referenceSource=null) {
             if (!physicsRenderer || !backboneLinesGroup) {
                 window.appSetExampleLoading?.(false);
@@ -13865,10 +14066,12 @@
             if (referenceSource === 'example') clearReferenceSearchInput();
             let entries=[];try{entries=modelInputEntries(pdbId1,'reference');}catch(_){/* The loader reports invalid input. */}
             const ids=entries.map(entry=>entry.id.toUpperCase());
-            if(referenceSource==='example') referenceConformationPlan=null;
+            if(!referenceSource && sharedUrlReferences && ids.length===sharedUrlReferences.length && ids.every(id=>sharedUrlReferences.includes(id))) referenceSource='url';
+            sharedUrlReferences=null;
+            if(referenceSource==='example' || referenceSource==='url') referenceConformationPlan=null;
             if(ids.length>1){
                 let needsManual=!window.ModellerAI?.connected();
-                if(referenceSource==='example' && !needsManual){
+                if((referenceSource==='example' || referenceSource==='url') && !needsManual){
                     try{
                         const hits=ids.map(identifier=>({identifier}));
                         for(let index=0;index<hits.length;index+=4)
@@ -13878,7 +14081,7 @@
                         referenceSearchResults=hits;
                         referenceConformationPlan={pdbIds:ids.slice(),groups};
                     }catch(error){
-                        console.warn('Example conformation grouping failed:',error);
+                        console.warn('Reference conformation grouping failed:',error);
                         needsManual=true;
                     }
                 }
@@ -15496,6 +15699,7 @@
         function updatePatternExtensionControls(patterns,templates,obstacles,copies){
             const host=document.getElementById('physicsPatternExtensionControl');if(!host)return;
             const available=availablePatternExtensions(patterns,templates,obstacles,copies);
+            document.getElementById('extendPatternsAiBtn')?.toggleAttribute('hidden',!available.length);
             if(automaticExtensionGeneration!==modelBuildGeneration){automaticExtensionGeneration=modelBuildGeneration;automaticExtensionKeys.clear();}
             let addedAutomaticExtension=false;
             for(const pattern of available){
@@ -18561,7 +18765,18 @@
         }
         const downloadMenu=document.getElementById('downloadMenu'), downloadButtons=[document.getElementById('downloadMmCifBtn'),document.getElementById('viewerDownloadBtn')];
         let downloadButton=downloadButtons[0];
-        downloadButtons.forEach(button=>button.addEventListener('click',()=>{const open=downloadButton!==button||downloadMenu.classList.contains('hidden');downloadButtons.forEach(item=>item.setAttribute('aria-expanded','false'));downloadButton=button;button.parentElement.append(downloadMenu);downloadMenu.classList.toggle('hidden',!open);button.setAttribute('aria-expanded',String(open));}));
+        document.body.append(downloadMenu);
+        function positionDownloadMenu(){
+            const rect=downloadButton.getBoundingClientRect(),margin=8,gap=8;
+            downloadMenu.style.maxHeight=`${Math.max(0,window.innerHeight-2*margin)}px`;
+            const width=downloadMenu.offsetWidth,height=downloadMenu.offsetHeight;
+            const above=rect.top-gap-height,below=rect.bottom+gap;
+            downloadMenu.style.left=`${Math.max(margin,Math.min(rect.right-width,window.innerWidth-width-margin))}px`;
+            downloadMenu.style.top=`${Math.max(margin,Math.min(above>=margin?above:below,window.innerHeight-height-margin))}px`;
+        }
+        downloadButtons.forEach(button=>button.addEventListener('click',()=>{const open=downloadButton!==button||downloadMenu.classList.contains('hidden');downloadButtons.forEach(item=>item.setAttribute('aria-expanded','false'));downloadButton=button;downloadMenu.classList.toggle('hidden',!open);button.setAttribute('aria-expanded',String(open));if(open)positionDownloadMenu();}));
+        window.addEventListener('resize',()=>{if(!downloadMenu.classList.contains('hidden'))positionDownloadMenu();});
+        document.addEventListener('scroll',()=>{if(!downloadMenu.classList.contains('hidden'))positionDownloadMenu();},true);
         document.addEventListener('click',event=>{if(!downloadMenu.contains(event.target)&&!downloadButtons.some(button=>button.contains(event.target))){downloadMenu.classList.add('hidden');downloadButton.setAttribute('aria-expanded','false');}});
         document.addEventListener('keydown',event=>{if(event.key==='Escape'&&!downloadMenu.classList.contains('hidden')){downloadMenu.classList.add('hidden');downloadButton.setAttribute('aria-expanded','false');downloadButton.focus();}});
         downloadMenu.addEventListener('click',async event=>{const button=event.target.closest('[data-download-format]');if(!button)return;const format=button.dataset.downloadFormat, selected=document.getElementById('downloadSelectionOnly').checked, visible=document.getElementById('downloadVisibleOnly').checked;downloadMenu.classList.add('hidden');downloadButton.setAttribute('aria-expanded','false');if(format==='session'){document.getElementById('sessionDownload').click();return;}if(format==='cif'){downloadSimulationAsMmCif(selected,visible);return;}const badge=document.getElementById('surfaceDownloadLoading'), viewer=document.getElementById('physicsContainer');
@@ -18606,10 +18821,11 @@
             const references = params.get('PDBs')?.trim();
             const alphaFold = params.get('AF')?.trim() || '';
             if (!references) return;
+            try { sharedUrlReferences=referenceInputParts(references).ids; } catch (_) { sharedUrlReferences=null; }
             document.getElementById('pdbInput1').value = references;
             document.getElementById('pdbInput2').value = alphaFold;
             updateExampleSelection();
-            if (alphaFold) loadModelPair(references, alphaFold);
+            if (alphaFold) loadModelPair(references, alphaFold, 'url');
             else document.getElementById('dualPdbForm').requestSubmit();
         }
 
@@ -19342,6 +19558,11 @@
             }
         });
         document.getElementById('stringFiles')?.addEventListener('change',event=>selectStringFiles(event.currentTarget));
+        const stringDropBox=document.getElementById('stringUploadBox');
+        const isFileDrag=event=>Array.from(event.dataTransfer?.types||[]).includes('Files');
+        stringDropBox?.addEventListener('dragover',event=>{if(!isFileDrag(event))return;event.preventDefault();event.dataTransfer.dropEffect='copy';stringDropBox.classList.add('string-drag-over');});
+        stringDropBox?.addEventListener('dragleave',event=>{if(!stringDropBox.contains(event.relatedTarget))stringDropBox.classList.remove('string-drag-over');});
+        stringDropBox?.addEventListener('drop',event=>{if(!isFileDrag(event))return;event.preventDefault();stringDropBox.classList.remove('string-drag-over');const input=document.getElementById('stringFiles');if(event.dataTransfer.files.length)selectStringFiles(input,event.dataTransfer.files);});
         document.getElementById('pdbInput1')?.addEventListener('input',()=>{window.invalidateComplexTitle?.();complexAiReferenceOrigins.clear();renderChosenReferences();});
         document.getElementById('referenceSearchInput')?.addEventListener('input',()=>{
             window.invalidateComplexTitle?.();
@@ -19386,8 +19607,8 @@
         });
         document.getElementById('physicsBackgroundButton')?.addEventListener('click', event => {
             physicsBackgroundHidden = !physicsBackgroundHidden;
-            event.currentTarget.textContent = physicsBackgroundHidden ? 'Show background' : 'Hide background';
-            event.currentTarget.setAttribute('aria-pressed', String(physicsBackgroundHidden));
+            event.currentTarget.innerHTML = `<i class="fa-solid fa-eye${physicsBackgroundHidden?'-slash':''} mr-1" aria-hidden="true"></i> Background`;
+            event.currentTarget.setAttribute('aria-pressed', String(!physicsBackgroundHidden));
             if (physicsScene) physicsScene.background = physicsBackgroundHidden ? null : new THREE.Color(document.body.classList.contains('light-mode') ? 0xffffff : 0x01030a);
             physicsRenderer?.render(physicsScene, physicsCamera);
             if(typeof stagedPreview!=='undefined')stagedPreview?.render();
@@ -19802,7 +20023,7 @@
             const referenceInput=document.getElementById('referenceSearchInput');
             const alphaFoldInput=document.getElementById('pdbInput2');
             const referenceSuggestions=[
-                'Human aquaporin-7', 'flagellar motor with rotational reversal animation','4F5S, 45FT, 45FU, 45FV','SEQUENCELETTERS, GEAHKSEIAHRFKD', 'ATP synthase animated',
+                'Human aquaporin-7', 'Arp 2/3 complex','4F5S, 45FT, 45FU, 45FV','SEQUENCELETTERS, GEAHKSEIAHRFKD', 'ATP synthase',
                 'E. coli RecA','5IUO',
                 '>Sequences in FASTA format','Rubisco from Arabidopsis thaliana','11BB','Bovine Serum Albumin',
                 '10IE, 10IF','Channel with animation of open and closed state','10YL','Bovine Rhodopsin','23SH','Human Potassium channel 7.1',
@@ -23345,7 +23566,7 @@ function physicsComparisonValues(mode){
                 if(!groupSimulation||groupSimulation.index<0)return null;
                 return runningSimulationStatus(groupSimulation,node.blockIdx);
             }
-            case 'chain':return displayChainName(node.res.c1||node.res.c2||'A');
+            case 'chain':case 'chain-random':return displayChainName(node.res.c1||node.res.c2||'A');
             case 'protein-id':return source?.sourcePdbId||null;
             case 'uniform':return 'All proteins';
             case 'residue-index':return node.idx2??node.idx1;
@@ -23396,6 +23617,9 @@ if(physicsComparisonPanel&&window.ProteinVariableComparison){
         const button=document.getElementById(`physicsCompare${axis}Button`),menu=document.getElementById(`physicsCompare${axis}Menu`);
         // Clone category layout and shared styling, then bind this variable's actions.
         menu.replaceChildren(...[...physicsColorMenu.children].map(column=>column.cloneNode(true)));
+        for(const choice of menu.querySelectorAll('[data-color-mode]'))if(!api.metadata[choice.dataset.colorMode])choice.remove();
+        for(const group of menu.querySelectorAll('.color-menu-group'))if(!group.querySelector('[data-color-mode]'))group.remove();
+        for(const column of menu.querySelectorAll('.color-menu-column'))if(!column.querySelector('[data-color-mode]'))column.remove();
         const close=()=>{menu.classList.add('hidden');button.setAttribute('aria-expanded','false');};
         const sync=()=>{
             button.replaceChildren(document.createTextNode(select.selectedOptions[0].textContent));const icon=document.createElement('i');icon.className='fa-solid fa-chevron-down ml-1';icon.setAttribute('aria-hidden','true');button.append(icon);

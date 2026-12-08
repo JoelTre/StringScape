@@ -196,9 +196,10 @@
         <p>This app was developed by Joel Tregurtha as part of a PhD project at the University of Canterbury, New Zealand, funded by the MacDiarmid Institute.</p>
         <p>This app has been specifically built to be easy to use to democratise access to all-atom homology modelling. We would love your feedback. Contact us below.</p>
         <p>This app is also available as a feature within the main StringScape application where almost all protein complexes in a species can be batch processed and viewed on a to-scale cell diagram. This app is open source under an Apache-2.0 licence.</p>
-        <p><button type="button" class="app-about-contact" data-page-link="13">How this app works <i class="fa-solid fa-arrow-right" aria-hidden="true"></i></button></p>
-        <p><a class="app-about-contact" href="https://github.com/JoelTre/StringScape/tree/main" target="_blank" rel="noopener noreferrer">View source code <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i></a></p>
+        <div class="app-info-links"><button type="button" class="app-about-contact" data-page-link="13">How this app works <i class="fa-solid fa-arrow-right" aria-hidden="true"></i></button>
+        <a class="app-about-contact" href="https://github.com/JoelTre/StringScape/tree/main" target="_blank" rel="noopener noreferrer">View source code <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i></a>
         <a class="app-about-contact" href="https://stringscape.net/contact" target="_blank" rel="noopener noreferrer">Contact us <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i></a>
+        </div>
         <div class="developer-mode-setting"><label class="nucleic-guide-switch text-sm text-slate-300" for="developerModeToggle">Developer mode <input id="developerModeToggle" type="checkbox" role="switch"></label><p>Show a live model-building log in the 3D viewer.</p></div>
     </article>`;
 
