@@ -198,6 +198,7 @@
             if(generation===modelBuildGeneration && physicsColorMode==='ted-domains') {
                 renderTedDomainKey();updatePhysicsNodeColors();updateModel1AlignmentColors();invalidatePhysicsSurfaceColours();updateAtomRepresentation();updateCartoonRepresentation();
             }
+            updatePhysicsColourLoadingBadge();
         }
         function renderTedDomainKey() {
             const key=document.getElementById('physicsColourKey');if(!key)return;
@@ -240,6 +241,7 @@
         }
         function updateUniProtFetchingBadge() {
             document.getElementById('uniProtFetchingBadge')?.classList.toggle('hidden',!(uniProtLookupPending&&Boolean(UNI_PROT_FEATURE_MODES[physicsColorMode])));
+            updatePhysicsColourLoadingBadge();
         }
         function uniProtAccession(id) {
             const value=String(id||'').trim().toUpperCase().replace(/^AF[-_]/,'').replace(/[-_]F\d+$/,'');
@@ -915,6 +917,7 @@
             if(request!==mutationRequest||generation!==modelBuildGeneration)return;
             mutationRecords=records;mutationStatus='';renderMutationInfo();
             if(physicsColorMode==='mutations'){updatePhysicsNodeColors();updateModel1AlignmentColors();updateAtomRepresentation();updateCartoonRepresentation();}
+            updatePhysicsColourLoadingBadge();
         }
         function mutationFeatures(node) {
             if(!node||(node.res?.entityType||'protein')!=='protein')return [];
@@ -3849,6 +3852,7 @@
         }
 
         async function loadModelInput(entry,includeOther=false,signal) {
+            const loadTiming=globalThis.BuildTimeline?.detailStart('Fetching PDBs and AlphaFold models','Load input',{input:entry.id});
             let sequence = entry.sequence;
             let text;
             let alphaFoldCoordinates = Boolean(entry.uploadFile), fallbackReason=null, alphaFoldEntryCount=null;
@@ -3869,12 +3873,15 @@
             } else text = sequence ? sequenceToPdb(sequence) : await fetchPdbData(entry.id,signal);
             if (signal?.aborted) throw new DOMException('Model build cancelled', 'AbortError');
             if (/^AF[-_]/i.test(entry.id)) alphaFoldCoordinates = true;
+            globalThis.BuildTimeline?.detailEnd(loadTiming);
             const format = /^(?:\uFEFF)?\s*data_/m.test(text) ? 'mmcif' : 'pdb';
+            const parseTiming=globalThis.BuildTimeline?.detailStart('Fetching PDBs and AlphaFold models','Parse structure in worker',{input:entry.id,format,bytes:text.length});
             const parsed = await runBackgroundTask(`parse:${++backgroundTaskSerial}`, [assembleStructureEntities,parsePDBCalpha,cifTokens,parseMmCifCalpha,backboneDihedral,assignSecondaryStructure],
                 {text,format,includeOther,AA_3TO1,NUCLEOTIDE_CODES},async function(){
                     const parsed=format==='mmcif'?parseMmCifCalpha(text,includeOther):parsePDBCalpha(text,includeOther);
                     assignSecondaryStructure(parsed.chains);return parsed;
                 },signal);
+            globalThis.BuildTimeline?.detailEnd(parseTiming);
             if (!parsed.allAtoms.length) throw new Error(includeOther?`No coordinate atoms found in ${entry.id}.`:`No protein or nucleotide residues found in ${entry.id}.`);
             if (sequence) parsed.allAtoms.forEach((atom, i) => {
                 atom.singleChar = sequence[i];
@@ -5773,7 +5780,8 @@
         function requestVisualPhysicsMeshUpdate(){physicsMeshesDirty=true;physicsRenderDirty=true;}
         function physicsViewVisible(){
             const viewer=document.getElementById('physicsContainer');
-            return !!viewer&&!viewer.hidden&&!!viewer.getClientRects().length;
+            const page=document.querySelector('.app-page[data-page="3"]');
+            return !!viewer&&!viewer.hidden&&(!page||!page.hidden)&&!!viewer.getClientRects().length;
         }
         for(const eventName of ['pointerdown','pointermove','wheel','input','change','click','keydown'])
             document.addEventListener(eventName,event=>{if(eventName!=='pointermove'||event.buttons)physicsRenderDirty=true;},{passive:true});
@@ -6426,6 +6434,7 @@
             if(physicsPreparationPreview===preview)physicsPreparationPreview=null;
         }
         async function initPhysicsSimulation(preparedNodes=null) {
+            const setupTiming=globalThis.BuildTimeline?.detailStart('Preparing aligned model and molecular geometry','Reset and initialize nodes');
             physicsEMController?.sync();
             const setupGeneration=modelBuildGeneration,setupRevision=++physicsSetupRevision;
             disposePreparationBackbonePreview(physicsPreparationPreview);
@@ -6564,6 +6573,7 @@
                 });
             }
 
+            globalThis.BuildTimeline?.detailEnd(setupTiming);
             physicsSetupPending=true;
             try{
                 if (!preparedNodes && !(typeof multiReferenceBuild !== 'undefined' && multiReferenceBuild?.kind === 'combined')) alignAlphaFoldChunks();
@@ -6605,6 +6615,7 @@
             updateRotationalSymmetry(true);
 
             // Create 1 single THREE.InstancedMesh for ALL nodes
+            const meshTiming=globalThis.BuildTimeline?.detailStart('Preparing aligned model and molecular geometry','Create and populate molecular instances');
             resolveCrossLinks();
             if(selectionGlowMesh){physicsScene.remove(selectionGlowMesh);selectionGlowMesh.dispose?.();selectionGlowMesh.geometry.dispose();selectionGlowMesh.material.dispose();selectionGlowMesh=null;}
             selectionGlowMesh=createMolecularInstances(0,1,false,{dynamic:true,glow:true,color:0xffef59,opacity:.38});
@@ -6634,6 +6645,7 @@
             instancedNodeMesh.instanceMatrix.needsUpdate = true;
             if (instancedNodeMesh.instanceColor) instancedNodeMesh.instanceColor.needsUpdate = true;
             physicsScene.add(instancedNodeMesh);
+            globalThis.BuildTimeline?.detailEnd(meshTiming);
 
             // Build Cutoff-Filtered Sparse Springs
             physicsBasePairs = detectPhysicsBasePairs();
@@ -7038,7 +7050,9 @@
                 const row=body.insertRow(), first=chain.nodes[0].node;
                 [first.res.c2 || 'Unknown',first.res.c1 || 'Unknown',new Set(chain.nodes.map(item=>item.group).filter(id=>id!==undefined)).size].forEach(value=>{row.insertCell().textContent=String(value);});
             }
-            container.appendChild(table);
+            const tableDetails=document.createElement('details');
+            const tableSummary=document.createElement('summary'); tableSummary.style.cursor='pointer'; tableSummary.textContent='Group counts';
+            tableDetails.append(tableSummary,table); container.appendChild(tableDetails);
             for (const chain of chains.values()) {
                 const label=document.createElement('div'); label.style.cssText='font-size:12px;margin:8px 0 3px'; label.textContent=`${chain.nodes[0].node.res.c2 || 'Unknown'} · ${chain.nodes[0].node.res.c1 || 'Unknown'}`; container.appendChild(label);
                 const bar=document.createElement('div'); bar.style.cssText='display:flex;height:16px;width:100%;background:#334155;overflow:hidden;border-radius:3px';
@@ -7058,7 +7072,8 @@
             if (state) state.textContent = lockAlignedResiduesToReference ? 'On' : 'Off';
             document.getElementById('lockAlignedResiduesFalloff')?.classList.toggle('hidden', !lockAlignedResiduesToReference);
         }
-        function* buildReferenceCoordinateLockTargets() {
+        function* buildReferenceCoordinateLockTargets(profile=null) {
+            let phaseStarted=performance.now();
             physicsLockTargetRevision++;
             if (!physicsNodes.length) return;
             const combined=typeof multiReferenceBuild!=='undefined'&&multiReferenceBuild?.kind==='combined';
@@ -7070,11 +7085,14 @@
                 node.referenceLockTarget = null;
                 node.referenceLockAtoms = null;
             });
+            if(profile){profile.groupNodesMs=performance.now()-phaseStarted;profile.chains=chainNodes.size;}
             if(combined)return;
             for (const indices of chainNodes.values()) {
+                phaseStarted=performance.now();
                 const nearestUnaligned=new Map();let last=-Infinity;
                 for(const index of indices){if(!physicsNodes[index].usedInAlignment)last=index;nearestUnaligned.set(index,index-last);}
                 last=Infinity;for(let p=indices.length-1;p>=0;p--){const index=indices[p];if(!physicsNodes[index].usedInAlignment)last=index;nearestUnaligned.set(index,Math.min(nearestUnaligned.get(index),last-index));}
+                if(profile)profile.nearestUnalignedMs+=performance.now()-phaseStarted;
                 for (const index of indices) {
                     if(index%256===0)yield;
                     const node = physicsNodes[index];
@@ -7116,7 +7134,9 @@
                     lockRanges.push([node,lockStart,lockCount-lockStart]);
                 }
             }
+            phaseStarted=performance.now();
             const lockTable=MemoryData.descriptor(lockAtoms.finish()).table;
+            if(profile){profile.finishAtomTableMs=performance.now()-phaseStarted;profile.lockAtomCount=lockCount;profile.lockRangeCount=lockRanges.length;profile.phase='install';}
             let installed=0;
             for(const [node,start,length] of lockRanges){
                 node.referenceLockAtoms=MemoryData.pointMap(lockTable,start,length);
@@ -7128,16 +7148,31 @@
             while(!work.next().done){}
         }
         async function updateReferenceCoordinateLockTargetsAsync(){
-            const nodes=physicsNodes,generation=modelBuildGeneration,work=buildReferenceCoordinateLockTargets();
+            const profile={groupNodesMs:0,nearestUnalignedMs:0,finishAtomTableMs:0,activeMs:0,installActiveMs:0,yieldWaitMs:0,yields:0,phase:'build'};
+            const nodes=physicsNodes,generation=modelBuildGeneration,work=buildReferenceCoordinateLockTargets(profile);
             let result,revision;
             do {
-                const deadline=performance.now()+6;
-                do {result=work.next();revision??=physicsLockTargetRevision;} while(!result.done&&performance.now()<deadline);
+                // Keep each main-thread slice bounded, but avoid excessive timer
+                // scheduling when the browser can yield with a prioritized task.
+                const deadline=performance.now()+12;
+                do {
+                    const activeStart=performance.now(),phase=profile.phase;
+                    result=work.next();
+                    const elapsed=performance.now()-activeStart;profile.activeMs+=elapsed;
+                    if(phase==='install')profile.installActiveMs+=elapsed;
+                    revision??=physicsLockTargetRevision;
+                } while(!result.done&&performance.now()<deadline&&!navigator.scheduling?.isInputPending?.());
                 if(!result.done){
-                    await new Promise(resolve=>setTimeout(resolve,0));
+                    const waitStart=performance.now();profile.yields++;
+                    if(globalThis.scheduler?.yield)await globalThis.scheduler.yield();
+                    else await new Promise(resolve=>setTimeout(resolve,0));
+                    profile.yieldWaitMs+=performance.now()-waitStart;
                     if(nodes!==physicsNodes||generation!==modelBuildGeneration||revision!==physicsLockTargetRevision){work.return();throw new DOMException('Build superseded','AbortError');}
                 }
             } while(!result.done);
+            const metadata={nodeCount:nodes.length,chains:profile.chains,lockAtomCount:profile.lockAtomCount,lockRangeCount:profile.lockRangeCount,yields:profile.yields,yieldMethod:globalThis.scheduler?.yield?'scheduler.yield':'setTimeout',sliceBudgetMs:12};
+            for(const [label,duration] of Object.entries({groupNodesMs:profile.groupNodesMs,nearestUnalignedMs:profile.nearestUnalignedMs,finishAtomTableMs:profile.finishAtomTableMs,installActiveMs:profile.installActiveMs,activeMs:profile.activeMs,yieldWaitMs:profile.yieldWaitMs}))
+                globalThis.BuildTimeline?.detailDuration('Reference lock target breakdown',label,duration,metadata);
         }
 
         function applyReferenceCoordinateLocks() {
@@ -9951,6 +9986,7 @@
         let lipidsVisible = true;
         let membraneDetectionStats = null;
         let membranePlacementExposureCache = null;
+        let membranePlacementColoursLoading = false;
         let membraneRepelledColorMask = null;
         const membraneRepulsionActive = new Set();
         let membranePresenceMode = 'auto';
@@ -9984,6 +10020,7 @@
             return [...new Set(evidence)];
         }
         function refreshMembranePresence(){
+            membranePlacementColoursLoading=physicsColorMode==='membrane-placement'&&Boolean(physicsNodes.length&&physicsScene&&membranePresenceMode!=='no'&&!animationPlaying&&(membranePlacementExposureCache?.nodes!==physicsNodes||membranePlacementExposureCache?.count!==physicsNodes.length));
             membraneDetectionGeneration++;
             membraneDetectionWorker?.terminate();membraneDetectionWorker=null;
             membraneDetectionPending=false;membraneLastInference=0;membraneLastMovementCheck=0;
@@ -9997,6 +10034,7 @@
             }
             if(['membrane','membrane-placement','membrane-score'].includes(physicsColorMode))updatePhysicsNodeColors();
             renderMembraneDetectionStats();updateMembraneToggleUI();
+            updatePhysicsColourLoadingBadge();
         }
         function renderMembraneDetectionStats(){
             const label=document.getElementById('membraneDetectionStatsContent');
@@ -10036,6 +10074,20 @@
                 if(fit.curvatureGain!==undefined)detail('Curvature fit',`${fit.curved?'Accepted':'Rejected'} · gain ${fit.curvatureGain.toFixed(3)}`);
             });
         }
+        document.getElementById('downloadMembraneStats')?.addEventListener('click',()=>{
+            const content=document.getElementById('membraneDetectionStatsContent');
+            if(!content)return;
+            const cards=[...content.querySelectorAll('.membrane-stat-card')];
+            const rows=cards.length?cards.map(card=>[
+                card.querySelector('.membrane-stat-name')?.textContent||'',
+                card.querySelector('.membrane-stat-value')?.textContent||''
+            ]):[['Membrane status',content.textContent.trim()]];
+            const csv=[['Statistic','Details'],...rows].map(row=>row.map(value=>`"${value.replace(/"/g,'""')}"`).join(',')).join('\r\n');
+            const url=URL.createObjectURL(new Blob(['\ufeff',csv],{type:'text/csv;charset=utf-8'}));
+            const link=document.createElement('a');link.href=url;link.download='membrane-statistics.csv';
+            document.body.appendChild(link);link.click();link.remove();
+            setTimeout(()=>URL.revokeObjectURL(url),30000);
+        });
         function membraneCoordinates(point,geometry){
             const d=[point.x-geometry.center[0],point.y-geometry.center[1],point.z-geometry.center[2]];
             const dot=axis=>d[0]*axis[0]+d[1]*axis[1]+d[2]*axis[2];
@@ -10716,6 +10768,7 @@
             return {...geometry,center:center.toArray(),normal:n.toArray(),u:u.toArray(),v:v.toArray()};
         }
         function disposeMembrane(){
+            membranePlacementColoursLoading=false;
             secondMembrane=null;renderSecondMembrane(0);
             membraneDetectionGeneration++;
             membraneDetectionWorker?.terminate();membraneDetectionWorker=null;
@@ -11311,6 +11364,7 @@
                 membraneInferenceSnapshot=null;
                 membraneDetectionStats={detected:Boolean(inferredMembrane),samples:0,reason:message,durationMs:0};
                 renderMembraneDetectionStats();
+                membranePlacementColoursLoading=false;updatePhysicsColourLoadingBadge();
             };
             worker.onerror=event=>fail(event.message||'Membrane worker failed');
             worker.onmessage=({data})=>{
@@ -11328,6 +11382,7 @@
                 updateMembraneSideNames();
                 if(physicsColorMode==='membrane'||physicsColorMode==='membrane-placement'){updatePhysicsNodeColors();if(showModel1Overlay)updateModel1AlignmentColors();}
                 renderMembraneDetectionStats();updateMembraneToggleUI();requestVisualPhysicsMeshUpdate();
+                if(data.exposures){membranePlacementColoursLoading=false;updatePhysicsColourLoadingBadge();}
             };
             return worker;
         }
@@ -11387,6 +11442,7 @@
                     membraneInferenceSnapshot=null;
                     membraneDetectionStats={detected:Boolean(inferredMembrane),samples:0,reason:error.message,durationMs:0};
                     renderMembraneDetectionStats();
+                    membranePlacementColoursLoading=false;updatePhysicsColourLoadingBadge();
                 }
             }
             const visualGeometry=membraneVisualGeometry(inferredMembrane,now);
@@ -11541,6 +11597,7 @@
                 updateCartoonRepresentation();
                 updateBasePairLines();
                 updateNucleicExtensions();
+                updatePatternExtensionRotations();
                 updateSelectionGlow();
                 if (physicsRenderer && physicsScene && physicsCamera && !physicsWebGLContextLost) {
                     for (const chain of backboneChains) if(homologyStructureVisible&&physicsRepresentation==='backbone'&&chain.line.visible)chain.line.userData.syncBackbone?.();
@@ -11695,7 +11752,7 @@
                         const distance=dist3d(leftResult.atoms1[left.idx1],rightResult.atoms1[right.idx1]);
                         const available=Math.abs(contour[right.idx2]-contour[left.idx2]);
                         if(Number.isFinite(distance)&&Number.isFinite(available)&&distance<=available+1e-6&&(!best||distance<best.distance))
-                            best={to:b.index,distance,available,overlap,gapResidues:Math.max(0,right.idx2-left.idx2-1)};
+                            best={to:b.index,distance,available,overlap,gapResidues:Math.max(0,right.idx2-left.idx2-1),scoredAnchors:[{chainId:leftResult.c1,referenceIndex:left.idx1,targetPosition:left.idx2+1},{chainId:rightResult.c1,referenceIndex:right.idx1,targetPosition:right.idx2+1}]};
                     }
                     if(best)edges[a.index].push(best);
                 }
@@ -11703,7 +11760,7 @@
             onProgress({stage:'merge-graph',completed:1,total:1});
             for(const entry of candidates)entry.result.mergeCandidates=edges[entry.index].map(edge=>({
                 from:entry.result.c1,to:candidates[edge.to].result.c1,distance:edge.distance,available:edge.available,
-                overlap:edge.overlap,gapResidues:edge.gapResidues}));
+                overlap:edge.overlap,gapResidues:edge.gapResidues,scoredAnchors:edge.scoredAnchors}));
             // Solve disconnected components independently. Only length-constrained
             // components of at most twelve fragments may use subset search.
             const neighbours=candidates.map(()=>new Set());
@@ -11776,15 +11833,17 @@
                 if(visited.has(root))continue;
                 const component=[],pending=[root];visited.add(root);
                 while(pending.length){const i=pending.pop();component.push(i);for(const j of neighbours[i])if(!visited.has(j)){visited.add(j);pending.push(j);}}
-                if(component.length<2){onProgress({stage:'merge-assignment',completed:visited.size,total:candidates.length});continue;}
+                if(component.length<2){candidates[root].result.mergeSolver={method:'isolated',optimality:'proven',componentSize:1};onProgress({stage:'merge-assignment',completed:visited.size,total:candidates.length});continue;}
                 const cover=scalableCover(component);
                 if(cover.every(path=>path.members.length<=5)||component.length>12){
                     const approximate=cover.some(path=>path.members.length>5);
+                    for(const i of component)candidates[i].result.mergeSolver={method:approximate?'path-splitting':'min-cost maximum flow',optimality:approximate?'not guaranteed':'proven',componentSize:component.length};
                     if(approximate)for(const i of component)candidates[i].result.mergeAssignmentApproximate=true;
                     selected.push(...splitCover(cover));
                     onProgress({stage:'merge-assignment',completed:visited.size,total:candidates.length});
                     continue;
                 }
+                for(const i of component)candidates[i].result.mergeSolver={method:'bounded exact search',optimality:'proven',componentSize:component.length};
                 const local=new Map(component.map((v,i)=>[v,i])),pathsByMember=component.map(()=>[]);
                 const enumerate=(members,joins,cost,mask)=>{
                     if(members.length>1){const path={members:members.slice(),joins:joins.slice(),cost,mask};for(const i of members)pathsByMember[local.get(i)].push(path);}
@@ -11832,7 +11891,7 @@
                 while(next<base.atoms2.length)union.push({idx1:null,idx2:next++});
                 const mapped=union.filter(p=>p.idx1!==null&&p.idx2!==null),denominator=Math.min(atoms1.length,base.atoms2.length);
                 const merged={...base,c1:fragments.map(r=>r.c1).join(':'),sourceChains:fragments.map(r=>r.c1),atoms1,seq1,
-                    alignedPairs:union,mergeFragments:fragments.flatMap(r=>r.mergeFragments),mergeCandidates:fragments.flatMap(r=>r.mergeCandidates||[]),mergeConnections:path.joins.map((e,i)=>({from:fragments[i].c1,to:fragments[i+1].c1,...e})),
+                    alignedPairs:union,mergeFragments:fragments.flatMap(r=>r.mergeFragments),mergeCandidates:fragments.flatMap(r=>r.mergeCandidates||[]),mergeConnections:path.joins.map((e,i)=>({...e,from:fragments[i].c1,to:fragments[i+1].c1})),
                     map1To2:new Map(mapped.map(p=>[p.idx1,p.idx2])),map2To1:new Map(mapped.map(p=>[p.idx2,p.idx1])),
                     align1:union.map(p=>p.idx1===null?'-':seq1[p.idx1]).join(''),align2:union.map(p=>p.idx2===null?'-':seq2[p.idx2]).join(''),
                     identity:100*mapped.filter(p=>seq1[p.idx1]===seq2[p.idx2]).length/denominator,
@@ -11857,11 +11916,19 @@
             const modelData1={chains:data.chains1},modelData2={chains:data.chains2};
             let alignmentResults=[];const automaticChainMatches=new Map(),editedChainMatches=new Map(data.editedMatches);
             const threshold=data.threshold;
-            let completed=0;const sequenceCache=new Map();
+            let completed=0;const sequenceCache=new Map(),phaseTimings={};
+            let phaseStart=performance.now();
             const cachedAlignment=(a,b,nucleotide)=>{const key=JSON.stringify([alignmentMode,alignmentGapOpen,alignmentGapExtend,nucleotide,a,b]);if(!sequenceCache.has(key))sequenceCache.set(key,nucleotide?alignProteinSequences(a,b,alignmentMode,(x,y)=>x===y?4:-3):alignProteinSequences(a,b));return {...sequenceCache.get(key)};};
 
             const chains1 = Object.keys(modelData1.chains);
             const chains2 = Object.keys(modelData2.chains);
+            // A target chain can be considered for many reference chains. Build
+            // its sequence once instead of repeatedly walking all of its atoms.
+            const targetSequences = new Map();
+            const targetSequence = (chain, atoms) => {
+                if (!targetSequences.has(chain)) targetSequences.set(chain, atoms.map(a => a.singleChar).join(''));
+                return targetSequences.get(chain);
+            };
 
             chains1.forEach(c1 => {
                 const atoms1 = modelData1.chains[c1];
@@ -11876,7 +11943,7 @@
                 (referenceOnlyLifeact?[]:data.chainCandidates?.[c1]||[]).forEach(c2 => {
                     const atoms2 = modelData2.chains[c2];
                     if(entityType==='other'||(atoms2[0]?.entityType||'protein')!==entityType)return;
-                    const seq2 = atoms2.map(a => a.singleChar).join('');
+                    const seq2 = targetSequence(c2, atoms2);
 
                     const align=(entityType==='protein'&&projectReferencePolymerAlignment(atoms1,seq2,(a,b)=>cachedAlignment(a,b,false)))||cachedAlignment(seq1,seq2,entityType==='nucleotide');
                     if(entityType==='nucleotide')align.similarity=align.identity;
@@ -11899,7 +11966,7 @@
                 const chosen = editedChainMatches.get(c1);
                 if (!referenceOnlyLifeact && chosen && modelData2.chains[chosen]?.[0]?.entityType === entityType) {
                     const atoms2 = modelData2.chains[chosen];
-                    const seq2 = atoms2.map(a => a.singleChar).join('');
+                    const seq2 = targetSequence(chosen, atoms2);
                     bestMatch=(entityType==='protein'&&projectReferencePolymerAlignment(atoms1,seq2,(a,b)=>cachedAlignment(a,b,false)))||cachedAlignment(seq1,seq2,entityType==='nucleotide');
                     Object.assign(bestMatch, { c1, c2: chosen, atoms1, atoms2, entityType, editedMatch: true });
                     if (entityType === 'nucleotide') bestMatch.similarity = bestMatch.identity;
@@ -11930,10 +11997,12 @@
                 onProgress({stage:'alignments',completed:++completed,total:chains1.length});
             });
 
+            phaseTimings.sequenceMatchingMs=performance.now()-phaseStart;phaseStart=performance.now();
             const coverageResults=alignmentResults.filter(result=>!result.referenceOnly&&result.entityType==='protein').map(result=>({c2:result.c2,entityType:result.entityType,seq1:result.seq1,alignedPairs:result.alignedPairs}));
             alignmentResults=mergeReferenceFragments(alignmentResults,onProgress,Boolean(data.mergeAcrossReferenceSources));
             addNonPolymerAlignments(chains1,chains2,alignmentResults,modelData1.chains,modelData2.chains);
 
+            phaseTimings.mergeAndNonPolymerMs=performance.now()-phaseStart;phaseStart=performance.now();
             for(let index=0;index<alignmentResults.length;index++){
                 const result=alignmentResults[index];
                 result.modellingFit=result.nonPolymerFit||(result.referenceOnly
@@ -11949,25 +12018,37 @@
                 });
                 onProgress({stage:'fits',completed:index+1,total:alignmentResults.length});
             }
-            return {results:alignmentResults.map(({atoms1,atoms2,...result})=>result),automaticMatches:automaticChainMatches,coverageResults,sequenceAlignmentCount:sequenceCache.size};
+            phaseTimings.structureFitsAndCoordinatesMs=performance.now()-phaseStart;
+            return {results:alignmentResults.map(({atoms1,atoms2,...result})=>result),automaticMatches:automaticChainMatches,coverageResults,sequenceAlignmentCount:sequenceCache.size,phaseTimings};
         }
         function modellingWorkerRuntime(){
             self.onmessage=({data})=>{
                 try{
+                    const receivedAt=performance.timeOrigin+performance.now();
+                    const workerTimings={inputPostedAt:data.__profilingPostedAt,workerReceivedAt:receivedAt};let timingStarted=performance.now();
                     data=MemoryData.wire(data,true);
+                    workerTimings.decodeInputMs=performance.now()-timingStarted;
                     alignmentMode=data.settings.mode;
                     alignmentGapOpen=data.settings.gapOpen;
                     alignmentGapExtend=data.settings.gapExtend;
                     const progress=value=>self.postMessage({id:data.id,progress:value});
                     referenceAlignment.cache=data.operation==='drafts'?new Map():null;
+                    timingStarted=performance.now();
                     const output=['reference','drafts'].includes(data.operation)
                         ? {assembly:calculateReferenceAssembly(data.files,progress,data.operation==='drafts')}
                         : computeModellingAlignments(data,progress);
                     if(data.operation==='drafts')alignDraftAssembly(output.assembly,progress);
+                    workerTimings.computeTotalMs=performance.now()-timingStarted;
                     referenceAlignment.cache=null;
-                    const transfer=(output.results||[]).map(result=>result.initialCoordinates.buffer);
-                    MemoryData.packAtoms(output);const encoded=MemoryData.wire({id:data.id,...output});
-                    self.postMessage(encoded,MemoryData.buffers(encoded));
+                    timingStarted=performance.now();MemoryData.packAtoms(output);
+                    workerTimings.packOutputMs=performance.now()-timingStarted;
+                    timingStarted=performance.now();
+                    const encoded=MemoryData.wire({id:data.id,...output,workerTimings});
+                    encoded.workerTimings.encodeOutputMs=performance.now()-timingStarted;
+                    timingStarted=performance.now();const buffers=MemoryData.buffers(encoded);
+                    encoded.workerTimings.collectTransferBuffersMs=performance.now()-timingStarted;
+                    encoded.workerTimings.workerPostedAt=performance.timeOrigin+performance.now();
+                    self.postMessage(encoded,buffers);
                 }catch(error){self.postMessage({id:data.id,error:error.message});}
             };
         }
@@ -11977,7 +12058,7 @@
             modellingCalculationVersion++;
             if(!modellingWorkerJob)return;
             const job=modellingWorkerJob;modellingWorkerJob=null;
-            job.worker.terminate();job.reject(new DOMException('Modelling calculation superseded','AbortError'));
+            job.observer?.disconnect();job.worker.terminate();job.reject(new DOMException('Modelling calculation superseded','AbortError'));
         }
         function modellingWorkerSource(){
             const functions=[getBLOSUM62Score,isSimilarAA,alignProteinSequences,hornQuaternionSuperposition,
@@ -12008,22 +12089,51 @@
         function runModellingWorker(data,onProgress=()=>{}){
             const id=data.id;
             return new Promise((resolve,reject)=>{
+                const observationStart=performance.now();
+                const activity={progressMessages:0,progressHandlerMs:0,longTasks:[],longTasksSupported:false};
+                let observer=null;
+                if(typeof PerformanceObserver!=='undefined'&&PerformanceObserver.supportedEntryTypes?.includes('longtask')){
+                    try{observer=new PerformanceObserver(list=>{for(const entry of list.getEntries())activity.longTasks.push({startMs:entry.startTime,durationMs:entry.duration});});observer.observe({entryTypes:['longtask']});activity.longTasksSupported=true;}catch(_error){observer=null;}
+                }
+                const sourceStart=performance.now();
                 const url=URL.createObjectURL(new Blob([modellingWorkerSource()],{type:'text/javascript'}));
-                let worker;
+                globalThis.BuildTimeline?.detailDuration('Sequence alignment worker transport','Create worker source',performance.now()-sourceStart);
+                const startupStart=performance.now();let worker;
                 try{worker=new Worker(url);}finally{URL.revokeObjectURL(url);}
-                const job={id,worker,reject};modellingWorkerJob=job;
+                globalThis.BuildTimeline?.detailDuration('Sequence alignment worker transport','Construct worker',performance.now()-startupStart);
+                const job={id,worker,reject,observer};modellingWorkerJob=job;
                 const finish=(error,result)=>{
                     if(modellingWorkerJob!==job)return;
+                    if(observer){for(const entry of observer.takeRecords())activity.longTasks.push({startMs:entry.startTime,durationMs:entry.duration});observer.disconnect();}
+                    const observationEnd=performance.now();
+                    const longTasks=activity.longTasks.filter(task=>task.startMs<observationEnd&&task.startMs+task.durationMs>observationStart);
+                    globalThis.BuildTimeline?.detailDuration('Sequence alignment main-thread activity','Worker observation window',observationEnd-observationStart,
+                        {progressMessages:activity.progressMessages,progressHandlerMs:activity.progressHandlerMs,longTasksSupported:activity.longTasksSupported,longTaskCount:longTasks.length,longTaskTotalMs:longTasks.reduce((sum,task)=>sum+task.durationMs,0),longTasks:longTasks.map(task=>({startOffsetMs:task.startMs-observationStart,durationMs:task.durationMs}))});
                     worker.terminate();modellingWorkerJob=null;
                     if(error)reject(error);else resolve(result);
                 };
                 worker.onerror=event=>finish(new Error(event.message||'Modelling worker failed'));
                 worker.onmessage=({data:message})=>{
                     if(modellingWorkerJob!==job||message.id!==id)return;
-                    if(message.progress){globalThis.DeveloperLog?.progress(data.operation||'Model alignment',message.progress);onProgress(message.progress);return;}
-                    finish(message.error?new Error(message.error):null,MemoryData.wire(message,true));
+                    const receivedAt=performance.timeOrigin+performance.now();
+                    if(message.progress){const handlerStart=performance.now();activity.progressMessages++;globalThis.DeveloperLog?.progress(data.operation||'Model alignment',message.progress);onProgress(message.progress);activity.progressHandlerMs+=performance.now()-handlerStart;return;}
+                    const timings=message.workerTimings;
+                    if(timings){
+                        if(Number.isFinite(timings.inputPostedAt)&&Number.isFinite(timings.workerReceivedAt))globalThis.BuildTimeline?.detailDuration('Sequence alignment worker transport','Input delivery and worker startup',timings.workerReceivedAt-timings.inputPostedAt);
+                        if(Number.isFinite(timings.workerPostedAt))globalThis.BuildTimeline?.detailDuration('Sequence alignment worker transport','Output posting and delivery',receivedAt-timings.workerPostedAt);
+                    }
+                    const decodeStart=performance.now();const decoded=MemoryData.wire(message,true);
+                    globalThis.BuildTimeline?.detailDuration('Sequence alignment worker transport','Decode output on main thread',performance.now()-decodeStart);
+                    for(const [label,duration] of Object.entries(decoded.workerTimings||{}))if(label.endsWith('Ms'))globalThis.BuildTimeline?.detailDuration('Sequence alignment worker transport',label,duration);
+                    finish(message.error?new Error(message.error):null,decoded);
                 };
-                try{worker.postMessage(MemoryData.wire(data));}catch(error){finish(error);}
+                try{
+                    const encodeStart=performance.now(),encoded=MemoryData.wire(data);
+                    globalThis.BuildTimeline?.detailDuration('Sequence alignment worker transport','Encode input on main thread',performance.now()-encodeStart);
+                    encoded.__profilingPostedAt=performance.timeOrigin+performance.now();
+                    const postStart=performance.now();worker.postMessage(encoded);
+                    globalThis.BuildTimeline?.detailDuration('Sequence alignment worker transport','Post input (main thread)',performance.now()-postStart);
+                }catch(error){finish(error);}
             });
         }
         async function buildReferenceAssemblyInWorker(files,generation){
@@ -12384,12 +12494,17 @@
             const snapshot=chains=>Object.fromEntries(Object.entries(chains).map(([key,atoms])=>[key,atoms.map(modellingAtomSnapshot)]));
             const sequenceFallbackChains=new Set();
             if(modelLoading)document.getElementById('modelBuildTime').textContent='Looking up reference chain mappings…';
+            const mappingTiming=globalThis.BuildTimeline?.detailStart('Sequence alignment','Look up chain candidates');
             const chainCandidates=await mappedAlignmentCandidates(sequenceFallbackChains);
+            globalThis.BuildTimeline?.detailEnd(mappingTiming);
             if(generation!==modelBuildGeneration)return false;
+            const snapshotTiming=globalThis.BuildTimeline?.detailStart('Sequence alignment','Create worker input snapshots');
             const data={id,chainCandidates,sequenceFallbackChains:[...sequenceFallbackChains],mergeAcrossReferenceSources:referenceFiles.length===1&&Boolean(referenceFiles[0].mergedReference),chains1:snapshot(referenceChains),chains2:snapshot(modelChains),
                 threshold:parseFloat(document.getElementById('similarityThreshold').value)||25,
                 editedMatches:[...editedChainMatches],settings:{mode:alignmentMode,gapOpen:alignmentGapOpen,gapExtend:alignmentGapExtend}};
+            globalThis.BuildTimeline?.detailEnd(snapshotTiming);
             try{
+                const workerTiming=globalThis.BuildTimeline?.detailStart('Sequence alignment','Worker round trip');
                 const output=await runModellingWorker(data,progress=>{
                     if(generation===modelBuildGeneration&&modelLoading){
                         const {stage,completed,total}=progress;
@@ -12399,8 +12514,11 @@
                         document.getElementById('modelBuildTime').textContent=`${label} (${completed}/${total})…`;
                     }
                 });
+                globalThis.BuildTimeline?.detailEnd(workerTiming);
+                for(const [label,duration] of Object.entries(output.phaseTimings||{}))globalThis.BuildTimeline?.detailDuration('Sequence alignment worker',label,duration,{sequenceAlignmentCount:output.sequenceAlignmentCount});
                 if(id!==modellingCalculationVersion||generation!==modelBuildGeneration||
                     referenceChains!==modelData1.chains||modelChains!==modelData2.chains)return false;
+                const restoreTiming=globalThis.BuildTimeline?.detailStart('Sequence alignment','Restore results and build matrix blocks');
                 // Restore the original atom objects used by rendering and export.
                 const results=output.results.map(result=>{
                     const atoms1=result.sourceChains?result.sourceChains.flatMap(chain=>referenceChains[chain]||[]):referenceChains[result.c1]||[];
@@ -12414,6 +12532,7 @@
                 for(const [chain,match] of output.automaticMatches)automaticChainMatches.set(chain,match);
                 matrixDataVersion++;
                 renderAlignmentTable();buildMorphMatrixBlocks();
+                globalThis.BuildTimeline?.detailEnd(restoreTiming);
                 PerfTracker.metrics.alignTime=performance.now()-started;
                 return true;
             }catch(error){
@@ -14394,6 +14513,7 @@
                 readyModelGeneration = generation;
                 if(physicsColorMode==='mutations')void loadMutations();
                 modelLoading = false;
+                if(preSimulationAnalysisGeneration===generation&&!multiReferenceBuild?.prepareOnly)globalThis.BuildTimeline?.pause();
                 modelBuildAbortController = null;
                 schedulePreparedOverviewCapture();
                 if(directReferences){
@@ -14739,6 +14859,7 @@
                 if(springNetworkDeferred)stopAnimation();
                 else{animationEl('physicsPauseText').textContent='Resume Simulation';return;}
             }
+            if(!physicsRunning&&preSimulationAnalysisGeneration===modelBuildGeneration)globalThis.BuildTimeline?.resume();
             if(springNetworkDeferred){
                 document.getElementById('groupSimulationStatusText').textContent='Building the spring network…';
                 springNetworkDeferred=false;
@@ -15672,7 +15793,7 @@
                     for(let step=1;step<=(typeof units==='function'?units(pattern):units);step++){
                         const next=points.map(p=>patternTransformPoint(pattern.fit,p,inverse));
                         if(collides(next))break; // This end stops; other ends remain independent.
-                        copies.push({source,points:next,step,inverse});next.forEach(add);points=next;
+                        copies.push({source,points:next,step,inverse,fit:pattern.fit});next.forEach(add);points=next;
                     }
                 }
             }
@@ -15749,8 +15870,28 @@
             });
             return [...residues.values()];
         }
+        function updatePatternExtensionRotations(){
+            if(!patternExtensionGroup)return;
+            for(const group of patternExtensionGroup.children){
+                const copy=group.patternCopy;if(!copy)continue;
+                const rotation=atomVisualRotations?.get(copy.source)||group.patternBaseRotation;
+                const angle=atomVisualRotations?.get(copy.source)?.angle||0;
+                group.position.set(0,0,0);group.quaternion.identity();
+                if(!rotation||Math.abs(angle-(group.patternBaseRotation?.angle||0))<1e-8)continue;
+                let origin={x:rotation.origin.x,y:rotation.origin.y,z:rotation.origin.z};
+                let tip={x:origin.x+rotation.normal.x,y:origin.y+rotation.normal.y,z:origin.z+rotation.normal.z};
+                for(let i=0;i<copy.step;i++){
+                    origin=patternTransformPoint(copy.fit,origin,copy.inverse);
+                    tip=patternTransformPoint(copy.fit,tip,copy.inverse);
+                }
+                const axis=new THREE.Vector3(tip.x-origin.x,tip.y-origin.y,tip.z-origin.z).normalize();
+                group.quaternion.setFromAxisAngle(axis,angle-(group.patternBaseRotation?.angle||0));
+                const pivot=new THREE.Vector3(origin.x,origin.y,origin.z);
+                group.position.copy(pivot).sub(pivot.clone().applyQuaternion(group.quaternion));
+            }
+        }
         async function renderPatternExtensions(patterns){
-            const renderNodes=physicsNodes;
+            const renderNodes=physicsNodes,baseRotations=atomVisualRotations?new Map(atomVisualRotations):null;
             if(!patterns.length||!physicsScene){disposePatternExtensions();if(typeof updatePatternExtensionControls==='function')updatePatternExtensionControls([],new Map(),[],[]);return;}
             if(patternExtensionGroup)patternExtensionGroup.visible=homologyStructureVisible;
             // Read current displayed atom positions; copies never enter physicsNodes or springs.
@@ -15773,16 +15914,19 @@
             if(pendingPatternExtensionGroup?.patternRenderKey===renderKey)return;
             disposePatternExtensionGroup(pendingPatternExtensionGroup);
             const renderGroup=new THREE.Group();renderGroup.patternRenderKey=renderKey;renderGroup.visible=homologyStructureVisible;pendingPatternExtensionGroup=renderGroup;
+            const copyGroup=copy=>{const group=new THREE.Group();group.patternCopy=copy;group.patternBaseRotation=baseRotations?.get(copy.source)||null;renderGroup.add(group);return group;};
             const commit=()=>{
                 if(pendingPatternExtensionGroup!==renderGroup||physicsNodes!==renderNodes)return;
                 disposePatternExtensionGroup(patternExtensionGroup);patternExtensionGroup=renderGroup;pendingPatternExtensionGroup=null;
                 renderGroup.visible=homologyStructureVisible;physicsScene?.add(renderGroup);
+                requestVisualPhysicsMeshUpdate();
                 if(physicsRenderer&&physicsScene&&physicsCamera)physicsRenderer.render(physicsScene,physicsCamera);
             };
             if(['curves','cartoon','mol-cartoon','surface'].includes(physicsRepresentation)){
-                const target=renderGroup,lifecycle={cancelled:false};target.patternLifecycle=lifecycle;
+                const lifecycle={cancelled:false};renderGroup.patternLifecycle=lifecycle;
                 let pending=0,building=true;
                 for(const copy of copies){
+                    const target=copyGroup(copy);
                     const residues=patternCopyResidues(copy,templates.get(copy.source)).filter(atom=>isNodeVisibleInPhysics(physicsNodes[atom.nodeIndex]));
                     const colors=residues.map(atom=>{const color=new THREE.Color('#94a3b8');instancedNodeMesh?.getColorAt(atom.nodeIndex,color);return color;});
                     if(physicsRepresentation==='surface'&&residues.length)pending++;
@@ -15794,7 +15938,7 @@
                     });
                 }
                 const opacity=physicsNonSelectedOpacityUniform.value;
-                target.traverse(item=>{if(item.material){item.material.opacity=opacity;item.material.transparent=opacity<1;item.material.depthWrite=opacity>=1;}});
+                renderGroup.traverse(item=>{if(item.material){item.material.opacity=opacity;item.material.transparent=opacity<1;item.material.depthWrite=opacity>=1;}});
                 building=false;if(!pending)commit();
                 return;
             }
@@ -15816,15 +15960,16 @@
                 const bonds=[];for(let i=1;i<copyEntries.length;i++)if(Math.abs(physicsNodes[copyEntries[i].nodeIndex].idx2-physicsNodes[copyEntries[i-1].nodeIndex].idx2)===1)bonds.push([i-1,i]);
                 return {...copy,points,entries:copyEntries,bonds};
             });
-            const pointCount=displayCopies.reduce((sum,c)=>sum+c.points.length,0),bondCount=displayCopies.reduce((sum,c)=>sum+c.bonds.length,0);
+            for(const copy of displayCopies){
+            const pointCount=copy.points.length,bondCount=copy.bonds.length;
             const opacity=physicsNonSelectedOpacityUniform.value;
             const material=()=>new THREE.MeshPhongMaterial({shininess:atomStyle?6:50,...(atomStyle?{specular:0x080a0d}:{}),transparent:opacity<1,opacity,depthWrite:opacity>=1});
             const balls=createMolecularInstances(pointCount,sphereRadius,false,{shininess:atomStyle?6:50});
             const sticks=createMolecularInstances(bondCount,1,true,{shininess:atomStyle?6:50});
-            balls.frustumCulled=false;sticks.frustumCulled=false;renderGroup.add(balls,sticks);
+            balls.frustumCulled=false;sticks.frustumCulled=false;copyGroup(copy).add(balls,sticks);
             const dummy=new THREE.Object3D(),other=new THREE.Color(),a=new THREE.Vector3(),b=new THREE.Vector3(),up=new THREE.Vector3(0,1,0);
             let pi=0,bi=0;
-            displayCopies.forEach(copy=>{
+            {
                 const start=pi;
                 copy.points.forEach((point,i)=>{
                     const entry=copy.entries[i],node=physicsNodes[entry.nodeIndex];
@@ -15842,9 +15987,10 @@
                     dummy.scale.set(radius,length,radius);dummy.updateMatrix();sticks.setMatrixAt(bi,dummy.matrix);
                     balls.getColorAt(start+i,color);balls.getColorAt(start+j,other);sticks.setColorAt(bi++,color.lerp(other,.5));
                 });
-            });
+            }
             balls.instanceMatrix.needsUpdate=true;sticks.instanceMatrix.needsUpdate=true;
             if(balls.instanceColor)balls.instanceColor.needsUpdate=true;if(sticks.instanceColor)sticks.instanceColor.needsUpdate=true;
+            }
             commit();
         }
         let patternVarianceScores=[],patternMarkers=null,patternMarkersVisible=false,patternVarianceLastUpdate=-Infinity;
@@ -15988,6 +16134,7 @@
                     // A fit started during building cannot become the frozen final fit.
                     if(job.provisional&&job.nodes===physicsNodes&&job.generation===modelBuildGeneration&&groupSimulation?.complete&&physicsColorMode==='pattern-variance')void updatePatternVariance(true);
                 }
+                updatePhysicsColourLoadingBadge();
             }
         }
         function patternVarianceColor(index){
@@ -17070,6 +17217,7 @@
             if(['residue-speed','running-simulation'].includes(mode)&&!['residue-speed','running-simulation'].includes(physicsColorMode))resetResidueSpeedTracking();
             if(mode==='accessible-surface-area')accessibleSurfaceCache=null;
             physicsColorMode = mode;
+            if(mode==='membrane-placement')membranePlacementColoursLoading=Boolean(physicsNodes.length&&physicsScene&&membranePresenceMode!=='no'&&!animationPlaying&&(membranePlacementExposureCache?.nodes!==physicsNodes||membranePlacementExposureCache?.count!==physicsNodes.length));
             syncGapScoreColor(mode);
             if(mode==='structure-domains')structureDomainColors=calculateStructureDomains(physicsNodes);
             if(mode==='ted-domains')void loadTedDomains();
@@ -22472,8 +22620,13 @@
             const paeMode=['constraint-confidence','alpha-pae','model-confidence','local-confidence','placement-2','placement-5'].includes(physicsColorMode);
             const paePending=paeMode&&validationState.paeLoading&&validationState.paeVersion===validationState.version;
             const surfacePending=physicsRepresentation==='surface'&&Boolean(atomRepresentation?.pending);
-            if(!scoreMode||modelLoading){badge.classList.add('hidden');return;}
-            const pending=paePending||validationRefreshPending||surfacePending;
+            if(modelLoading){badge.classList.add('hidden');return;}
+            const otherPending=(physicsColorMode==='membrane-placement'&&membranePlacementColoursLoading)
+                ||(physicsColorMode==='ted-domains'&&tedDomainPending===modelBuildGeneration)
+                ||(physicsColorMode==='mutations'&&Boolean(mutationStatus))
+                ||(physicsColorMode==='pattern-variance'&&Boolean(patternVarianceJob))
+                ||(Boolean(UNI_PROT_FEATURE_MODES[physicsColorMode])&&uniProtLookupPending);
+            const pending=otherPending||(scoreMode&&(paePending||validationRefreshPending))||surfacePending;
             const ready=validationState.colourReadyVersions??(validationState.colourReadyVersions=new Map());
             if(!pending)ready.set(physicsColorMode,validationState.version);
             badge.classList.toggle('hidden',!pending||ready.get(physicsColorMode)===validationState.version);
@@ -23714,6 +23867,23 @@ if(globalThis.BuildTimeline){
     loadValidationPae=timeline.wrap('Loading predicted aligned error confidence data',loadValidationPae);
     computeAllChainAlignments=timeline.wrap(draftStage('Performing sequence alignment and determining equivalent chains'),computeAllChainAlignments);
     propagateInitialReferenceLockDisplacements=timeline.wrap(draftStage('Propagating reference lock movements'),propagateInitialReferenceLockDisplacements);
+    const geometryDetail=(label,fn)=>timeline.detailWrap('Preparing aligned model and molecular geometry',label,fn);
+    alignAlphaFoldChunks=geometryDetail('Align AlphaFold chunks',alignAlphaFoldChunks);
+    updateReferenceCoordinateLockTargetsAsync=geometryDetail('Compute reference coordinate lock targets',updateReferenceCoordinateLockTargetsAsync);
+    prepareAtomFrameData=geometryDetail('Prepare atom frame data',prepareAtomFrameData);
+    applyReferenceCoordinateLocks=geometryDetail('Apply reference coordinate locks',applyReferenceCoordinateLocks);
+    propagateInitialReferenceLockDisplacements=geometryDetail('Propagate reference lock movements',propagateInitialReferenceLockDisplacements);
+    initializeSequenceFromReference=geometryDetail('Initialize sequences from reference',initializeSequenceFromReference);
+    refineInitialGeometry=geometryDetail('Pre-simulation geometry projection',refineInitialGeometry);
+    updateRotationalSymmetry=geometryDetail('Detect rotational symmetry',updateRotationalSymmetry);
+    detectPhysicsBasePairs=geometryDetail('Detect base pairs',detectPhysicsBasePairs);
+    initializeNucleicExtensions=geometryDetail('Initialize nucleic extensions',initializeNucleicExtensions);
+    rebuildCutoffSprings=geometryDetail('Build cutoff springs',rebuildCutoffSprings);
+    buildLocalGeometryRestraints=geometryDetail('Build local geometry restraints',buildLocalGeometryRestraints);
+    createBackboneLineObjects=geometryDetail('Create backbone lines',createBackboneLineObjects);
+    computePhysicsOcclusion=geometryDetail('Compute physics occlusion',computePhysicsOcclusion);
+    updatePhysicsNodeColors=geometryDetail('Update node colors',updatePhysicsNodeColors);
+    updatePatternVariance=geometryDetail('Update pattern variance',updatePatternVariance);
     const distanceStage=draftStage('Calculating distance matrices');
     getOrComputeDistanceMatrix=timeline.wrapCalculation((model,chain)=>model.matrixCache.has(`${chain}:${springCutoffVal}`)?null:distanceStage(),getOrComputeDistanceMatrix);
     calculateLazyDistanceMatrixCell=timeline.wrapCalculation(distanceStage,calculateLazyDistanceMatrixCell);

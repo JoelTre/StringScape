@@ -509,6 +509,7 @@ async function startCombinedStagedModel(state){
         await createGroupedConformationAnimation();
         if(state!==multiReferenceBuild)return;
         state.awaitingSimulation=true;state.busy=false;
+        globalThis.BuildTimeline?.pause();
         setPhysicsColorMode('chain');state.liveColorMode='chain';
         animationReadyGeneration=state.generation;
         void loadSimulationIntoMolstar();
@@ -517,6 +518,7 @@ async function startCombinedStagedModel(state){
 }
 async function beginPreparedStagedSimulation(){
     const state=multiReferenceBuild;if(!state?.awaitingSimulation||state.busy)return;
+    globalThis.BuildTimeline?.resume();
     state.busy=true;
     try{
         if(animationPlaying||animationPreparing)stopAnimation(true);
