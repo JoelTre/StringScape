@@ -210,6 +210,13 @@
                 item.append(dot,document.createTextNode(` ${accession}: ${domain.id.split('_').pop()} (${domain.boundaries})${domain.cath&&domain.cath!=='-'?` · CATH ${domain.cath}`:''}`));list.append(item);
             }
             key.append(list);
+            const box=document.getElementById('tedDomainInfo');if(box){
+                box.replaceChildren();const card=document.createElement('section');card.className='mutation-table-card';box.append(card);
+                const heading=document.createElement('h3');heading.textContent='TED domains';card.append(heading);
+                const info=document.createElement('p');info.textContent='TED consensus structural domains are mapped to the AlphaFold sequence. Each colour identifies a domain; grey indicates an unassigned residue or unavailable data.';card.append(info);
+                const status=document.createElement('p');status.className='mt-2';status.textContent=tedDomainPending===modelBuildGeneration?'Loading TED domains…':list.childNodes.length?'Domains and their sequence boundaries:':'No TED domains are available for this model.';card.append(status);
+                if(list.childNodes.length)card.append(list.cloneNode(true));
+            }
         }
         const topologicalDomainColors=new Map();
         const topologicalDomainLabel=feature=>(feature.description||'Unlabelled domain').trim().toLocaleLowerCase();
@@ -242,6 +249,7 @@
         function updateUniProtFetchingBadge() {
             document.getElementById('uniProtFetchingBadge')?.classList.toggle('hidden',!(uniProtLookupPending&&Boolean(UNI_PROT_FEATURE_MODES[physicsColorMode])));
             updatePhysicsColourLoadingBadge();
+            renderUniProtFeatureKey();
         }
         function uniProtAccession(id) {
             const value=String(id||'').trim().toUpperCase().replace(/^AF[-_]/,'').replace(/[-_]F\d+$/,'');
@@ -274,23 +282,36 @@
             return UNI_PROT_FEATURE_COLORS[hash%UNI_PROT_FEATURE_COLORS.length];
         }
         function renderUniProtFeatureKey() {
-            if(!UNI_PROT_FEATURE_MODES[physicsColorMode])return;
+            const type=UNI_PROT_FEATURE_MODES[physicsColorMode];
+            const box=document.getElementById('uniProtFeatureInfo');
+            if(box){box.classList.toggle('hidden',!type);box.replaceChildren();}
+            if(!type)return;
             const key=document.getElementById('physicsColourKey');
-            if(!key)return;
-            key.querySelector('.uniprot-feature-list')?.remove();
-            const type=UNI_PROT_FEATURE_MODES[physicsColorMode],matches=[];
+            key?.querySelector('.uniprot-feature-list')?.remove();
+            const matches=[];
             for(const [accession,entry] of uniProtAnnotations)
                 for(const feature of entry.features)if(feature.type===type)matches.push({accession,feature});
-            if(!matches.length)return;
-            const list=document.createElement('div');list.className='uniprot-feature-list mt-1 flex flex-wrap gap-1.5';list.style.maxHeight='110px';list.style.overflowY='auto';
-            for(const {accession,feature} of matches.slice(0,30)){
-                const item=document.createElement('button');item.type='button';item.title='Select annotated residues in the 3D structure';
-                const dot=document.createElement('span');dot.className='inline-block w-2 h-2 rounded-full';dot.style.backgroundColor=uniProtFeatureShade(accession,feature);
-                item.append(dot,document.createTextNode(`${accession}: ${feature.description||type} ${feature.start}${feature.end!==feature.start?'–'+feature.end:''}`));
-                item.addEventListener('click',()=>selectUniProtFeature(accession,feature));list.append(item);
-            }
-            if(matches.length>30)list.append(document.createTextNode(`+${matches.length-30} more annotations`));
-            key.append(list);
+            const makeList=(features,limit)=>{
+                const list=document.createElement('div');list.className='uniprot-feature-list mt-1 flex flex-wrap gap-1.5';
+                if(limit){list.style.maxHeight='110px';list.style.overflowY='auto';}
+                for(const {accession,feature} of features.slice(0,limit||features.length)){
+                    const item=document.createElement('button');item.type='button';item.title='Select annotated residues in the 3D structure';
+                    const dot=document.createElement('span');dot.className='inline-block w-2 h-2 rounded-full';dot.style.backgroundColor=uniProtFeatureShade(accession,feature);
+                    item.append(dot,document.createTextNode(`${accession}: ${feature.description||type} ${feature.start}${feature.end!==feature.start?'–'+feature.end:''}`));
+                    item.addEventListener('click',()=>selectUniProtFeature(accession,feature));list.append(item);
+                }
+                if(limit&&features.length>limit)list.append(document.createTextNode(`+${features.length-limit} more annotations`));
+                return list;
+            };
+            if(!box)return;
+            const card=document.createElement('section');card.className='mutation-table-card';box.append(card);
+            const heading=document.createElement('h3');heading.textContent=`UniProt ${type}`;card.append(heading);
+            const info=document.createElement('p');info.textContent=physicsColorMode==='uniprot-topological'
+                ? 'Regions with the same label share a colour family; different shades distinguish regions. Grey means no annotation or no UniProt record. UniProt positions refer to the canonical sequence.'
+                : 'Annotated residues use distinct colours for each feature; grey means no annotation or no UniProt record. UniProt positions refer to the canonical sequence.';card.append(info);
+            const status=document.createElement('p');status.className='mt-2';
+            status.textContent=uniProtLookupPending?'Loading UniProt annotations…':matches.length?'Select a feature to highlight its residues.':'No matching UniProt annotations available for this model.';card.append(status);
+            if(matches.length)card.append(makeList(matches));
         }
         function selectUniProtFeature(accession,feature){
             const matches=[];
@@ -927,18 +948,27 @@
         }
         function renderMutationInfo() {
             const box=document.getElementById('mutationInfo');if(!box)return;
-            box.classList.toggle('hidden',physicsColorMode!=='mutations'||(!linkedSelection&&!mutationStatus&&!([...mutationRecords.values()].some(record=>record.error))));
-            if(physicsColorMode!=='mutations')return;
+            box.classList.toggle('hidden',!['mutations','mutation-effect-basic'].includes(physicsColorMode));
+            if(!['mutations','mutation-effect-basic'].includes(physicsColorMode))return;
             box.replaceChildren();
+            if(physicsColorMode==='mutation-effect-basic'){
+                const card=document.createElement('section');card.className='mutation-table-card';box.append(card);
+                const heading=document.createElement('h3');heading.textContent='Mutation effect (predicted)';card.append(heading);
+                const key=document.createElement('p');key.append(document.createTextNode('Structural priority: '));
+                for(const [index,label,color] of [[0,'low','#38bdf8'],[1,'moderate','#facc15'],[2,'high','#ef4444']]){if(index)key.append(document.createTextNode(' → '));const span=document.createElement('span');span.style.color=color;span.textContent=label;key.append(span);}
+                key.append(document.createTextNode('. Grey indicates unavailable structure coordinates.'));card.append(key);
+                const detail=document.createElement('p');detail.className='mt-2';detail.textContent='The score highlights residues whose structural surroundings may make them useful to investigate. It considers burial, protein binding sites, possible salt bridges and hydrogen bonds, disulfides, ligand contacts and membrane association in the displayed model.';card.append(detail);
+                const limitation=document.createElement('p');limitation.className='mt-2';limitation.textContent='This is a structure-based heuristic for prioritising residues. It does not evaluate a particular amino-acid substitution or predict or measure its effect.';card.append(limitation);return;
+            }
             if(mutationStatus){const p=document.createElement('p');p.textContent=mutationStatus;box.append(p);return;}
             const errors=[...mutationRecords.entries()].filter(([,record])=>record.error);
             for(const [key,record] of errors){const p=document.createElement('p');p.className='text-red-300';p.textContent=`${key}: ${record.error}`;box.append(p);}
-            if(!linkedSelection)return;
             const rows=new Map();
-            for(const node of physicsNodes)if(selectionMatches(node))for(const feature of mutationFeatures(node)){
+            for(const node of physicsNodes)if(!linkedSelection||selectionMatches(node))for(const feature of mutationFeatures(node)){
                 const identity=mutationIdentity(node.res);rows.set(`${identity.key}:${JSON.stringify(feature)}`,feature);
             }
-            if(!rows.size){const p=document.createElement('p');p.textContent='No mutation or variant annotations for the selected residues.';box.append(p);return;}
+            if(!linkedSelection){const card=document.createElement('section');card.className='mutation-table-card';const heading=document.createElement('h3');heading.textContent='Mutations';card.append(heading);const p=document.createElement('p');p.textContent=`${rows.size.toLocaleString('en-US')} mutations for this complex. Select one or more to view details here`;card.append(p);box.append(card);return;}
+            if(!rows.size){const card=document.createElement('section');card.className='mutation-table-card';const heading=document.createElement('h3');heading.textContent='Mutations';card.append(heading);const p=document.createElement('p');p.textContent='No mutation or variant annotations for the selected residues.';card.append(p);box.append(card);return;}
             for(const [label,features] of [['Mutations',[...rows.values()].filter(feature=>feature.type==='Mutagenesis')],['Variants',[...rows.values()].filter(feature=>feature.type!=='Mutagenesis')]]){
             if(!features.length)continue;
             const card=document.createElement('section');card.className='mutation-table-card';
@@ -972,9 +1002,218 @@
             table.append(body);scroll.append(table);card.append(scroll);box.append(card);
             }
         }
+        // PDBe literature annotations use explicitly reported UniProt coordinates.
+        let pdbeGeneration=-1, pdbeRequest=0, pdbeRecords=new Map(), pdbeStatus='';
+        async function loadPdbeAnnotations(){
+            const generation=modelBuildGeneration, request=++pdbeRequest, records=new Map();
+            pdbeGeneration=generation;pdbeRecords=new Map();pdbeStatus='Loading PDBe annotations…';renderPdbeInfo();updatePhysicsColourLoadingBadge();
+            const accessions=new Set(physicsNodes.map(node=>mutationIdentity(node.res).accession).filter(Boolean));
+            await Promise.all([...accessions].map(async accession=>{
+                try{
+                    const response=await fetch(`https://www.ebi.ac.uk/pdbe/api/v2/uniprot/llm_annotations/summary/${encodeURIComponent(accession)}`);
+                    if(response.status===404){records.set(accession,new Map());return;}
+                    if(!response.ok)throw Error(`HTTP ${response.status}`);
+                    const json=await response.json(), entry=json[accession];
+                    if(!entry||!Array.isArray(entry.data))throw Error('Unexpected PDBe response');
+                    const positions=new Map();
+                    for(const structure of entry.data)for(const provider of structure.providerList||[])for(const residue of provider.residueList||[])for(const detail of residue.additionalData||[]){
+                        const position=Number(detail.uniprotResidue);
+                        if(detail.uniprotAccession!==accession||!Number.isInteger(position)||position<1)continue;
+                        if(!positions.has(position))positions.set(position,[]);
+                        positions.get(position).push({...detail,pdbId:structure.pdbId,provider:provider.provider});
+                    }
+                    records.set(accession,positions);
+                }catch(error){records.set(accession,{error:error.message||'Request failed'});}
+            }));
+            if(request!==pdbeRequest||generation!==modelBuildGeneration)return;
+            pdbeRecords=records;pdbeStatus='';renderPdbeInfo();
+            if(physicsColorMode==='pdbe-annotations'){updatePhysicsNodeColors();updateModel1AlignmentColors();updateAtomRepresentation();updateCartoonRepresentation();}
+            updatePhysicsColourLoadingBadge();
+        }
+        function pdbeFeatures(node){
+            if(!node||(node.res?.entityType||'protein')!=='protein')return [];
+            const atom=node.idx2!=null?node.res.atoms2?.[node.idx2]:null;
+            const accession=uniProtAccession(atom?.sourcePdbId),position=Number(atom?.afResSeq??atom?.resSeq);
+            const record=pdbeRecords.get(accession);
+            return record instanceof Map?(record.get(position)||[]):[];
+        }
+        let pdbeTableCache=null;
+        const pdbeTableState={query:'',sort:'residue',page:0};
+        function renderPdbeInfo(){
+            const box=document.getElementById('pdbeInfo');if(!box)return;
+            box.classList.toggle('hidden',physicsColorMode!=='pdbe-annotations');
+            if(physicsColorMode!=='pdbe-annotations')return;
+            box.replaceChildren();
+            const card=document.createElement('section');card.className='mutation-table-card';box.append(card);
+            const heading=document.createElement('h2');heading.textContent='PDBe literature annotations';heading.className='font-semibold';card.append(heading);
+            const note=document.createElement('p');note.textContent='AI-mined literature mentions; check the source publication.';card.append(note);
+            if(pdbeStatus){const p=document.createElement('p'),icon=document.createElement('i');icon.className='fa-solid fa-circle-notch fa-spin mr-2 text-xs';icon.setAttribute('aria-hidden','true');p.append(icon,document.createTextNode(pdbeStatus));card.append(p);return;}
+            for(const [accession,record] of pdbeRecords)if(record.error){const p=document.createElement('p');p.textContent=`${accession}: ${record.error}`;card.append(p);}
+            if(!pdbeRecords.size){const p=document.createElement('p');p.textContent='No UniProt accession available for this model.';card.append(p);return;}
+            const cacheValid=pdbeTableCache?.nodes===physicsNodes&&pdbeTableCache.records===pdbeRecords&&pdbeTableCache.selection===linkedSelection&&pdbeTableCache.additional===additionalSelections;
+            if(!cacheValid){
+                const rows=new Map();
+                for(const node of physicsNodes)if(!linkedSelection||selectionMatches(node))for(const feature of pdbeFeatures(node)){
+                    const accession=mutationIdentity(node.res).accession,chain=node.res?.c1||node.res?.c2||'—';
+                    const id=JSON.stringify([chain,accession,feature.uniprotResidue,feature.pdbId,feature.pubmedId,feature.sentence]);
+                    if(!rows.has(id))rows.set(id,linkedSelection?{chain,accession,feature,search:`${chain} ${accession} ${feature.uniprotResidue} ${feature.sentence||''} ${feature.exact||''} ${feature.pdbId||''} ${feature.pdbChain||''} ${feature.pubmedId||''}`.toLocaleLowerCase()}:null);
+                }
+                pdbeTableCache={nodes:physicsNodes,records:pdbeRecords,selection:linkedSelection,additional:additionalSelections,rows:[...rows.values()]};pdbeTableState.page=0;
+            }
+            const rows=pdbeTableCache.rows;
+            if(!linkedSelection){const p=document.createElement('p');p.className='mt-2';p.textContent=`${rows.length.toLocaleString('en-US')} literature annotations for this complex. Select one or more to view details here`;card.append(p);return;}
+            if(!rows.length){const p=document.createElement('p');p.textContent='No mapped annotations found for the selected residues.';card.append(p);return;}
+            const controls=document.createElement('div');controls.className='pdbe-table-controls';
+            const search=document.createElement('input');search.type='search';search.placeholder='Search annotations';search.setAttribute('aria-label','Search literature annotations');search.value=pdbeTableState.query;
+            const sortWrap=document.createElement('div');sortWrap.className='pdbe-sort-wrap';
+            const sortButton=document.createElement('button');sortButton.type='button';sortButton.className='pdbe-sort-button';sortButton.setAttribute('aria-haspopup','true');sortButton.setAttribute('aria-expanded','false');
+            const sortMenu=document.createElement('div');sortMenu.className='pdbe-sort-menu hidden';sortMenu.setAttribute('role','group');sortMenu.setAttribute('aria-label','Sort literature annotations');
+            const sortLabels={residue:'Residue',context:'Literature context',source:'Source'};
+            const updateSortButton=()=>{sortMenu.querySelectorAll('button[data-sort]').forEach(option=>option.setAttribute('aria-pressed',String(option.dataset.sort===pdbeTableState.sort)));sortButton.replaceChildren(document.createTextNode(`Sort by ${sortLabels[pdbeTableState.sort]} `));const icon=document.createElement('i');icon.className='fa-solid fa-chevron-down';icon.setAttribute('aria-hidden','true');sortButton.append(icon);};
+            for(const [value,label] of Object.entries(sortLabels)){const option=document.createElement('button');option.type='button';option.dataset.sort=value;option.textContent=label;option.addEventListener('click',()=>{pdbeTableState.sort=value;pdbeTableState.page=0;sortMenu.classList.add('hidden');sortButton.setAttribute('aria-expanded','false');updateSortButton();drawResults();sortButton.focus();});sortMenu.append(option);}
+            updateSortButton();sortButton.addEventListener('click',()=>{const open=sortMenu.classList.toggle('hidden')===false;sortButton.setAttribute('aria-expanded',String(open));});
+            sortWrap.addEventListener('focusout',event=>{if(!sortWrap.contains(event.relatedTarget)){sortMenu.classList.add('hidden');sortButton.setAttribute('aria-expanded','false');}});
+            sortWrap.addEventListener('keydown',event=>{if(event.key==='Escape'){sortMenu.classList.add('hidden');sortButton.setAttribute('aria-expanded','false');sortButton.focus();}});
+            sortWrap.append(sortButton,sortMenu);controls.append(search,sortWrap);card.append(controls);
+            const results=document.createElement('div');card.append(results);
+            const collator=new Intl.Collator(undefined,{numeric:true,sensitivity:'base'}),pageSize=50;let cachedQuery=null,cachedSort=null,cachedRows=[];
+            function drawResults(){
+                const query=pdbeTableState.query.trim().toLocaleLowerCase();
+                let filtered=cachedRows;
+                if(query!==cachedQuery||pdbeTableState.sort!==cachedSort){filtered=query?rows.filter(row=>row.search.includes(query)):rows.slice();
+                const value=row=>pdbeTableState.sort==='context'?(row.feature.sentence||row.feature.exact||''):pdbeTableState.sort==='source'?`${row.feature.pdbId||''} ${row.feature.pubmedId||''}`:`${row.chain} ${row.accession} ${String(row.feature.uniprotResidue).padStart(10,'0')}`;
+                filtered.sort((a,b)=>collator.compare(value(a),value(b)));cachedQuery=query;cachedSort=pdbeTableState.sort;cachedRows=filtered;}
+                const pages=Math.max(1,Math.ceil(filtered.length/pageSize));pdbeTableState.page=Math.min(pdbeTableState.page,pages-1);const offset=pdbeTableState.page*pageSize;
+                results.replaceChildren();
+                const summary=document.createElement('p');summary.className='mt-2';summary.textContent=filtered.length?`Showing ${(offset+1).toLocaleString('en-US')}–${Math.min(offset+pageSize,filtered.length).toLocaleString('en-US')} of ${filtered.length.toLocaleString('en-US')} annotations`:'No annotations match this search.';results.append(summary);
+                if(!filtered.length)return;
+                const scroll=document.createElement('div');scroll.className='mutation-table-scroll';
+                const table=document.createElement('table');table.className='mutation-table';const head=document.createElement('thead'),header=document.createElement('tr');
+                for(const title of ['Residue','Literature context','Source']){const th=document.createElement('th');th.scope='col';th.textContent=title;header.append(th);}head.append(header);table.append(head);
+                const body=document.createElement('tbody');
+                for(const {chain,accession,feature} of filtered.slice(offset,offset+pageSize)){
+                    const row=document.createElement('tr');for(const value of [`${chain}: ${accession} ${feature.uniprotResidue}`,feature.sentence||feature.exact||'—']){const td=document.createElement('td');td.textContent=value;row.append(td);}
+                    const td=document.createElement('td');td.append(document.createTextNode(`${feature.pdbId||'PDB unavailable'}${feature.pdbChain?' chain '+feature.pdbChain:''} `));
+                    if(/^\d+$/.test(String(feature.pubmedId||''))){const link=document.createElement('a');link.href=`https://pubmed.ncbi.nlm.nih.gov/${feature.pubmedId}/`;link.target='_blank';link.rel='noopener noreferrer';link.textContent='PubMed';td.append(link);}row.append(td);body.append(row);
+                }
+                table.append(body);scroll.append(table);
+                const navigation=document.createElement('div');navigation.className='pdbe-table-controls pdbe-pagination';
+                const previous=document.createElement('button');previous.type='button';previous.textContent='Previous';previous.disabled=pdbeTableState.page===0;previous.addEventListener('click',()=>{pdbeTableState.page--;drawResults();});
+                const label=document.createElement('span');label.textContent=`Page ${pdbeTableState.page+1} of ${pages}`;
+                const next=document.createElement('button');next.type='button';next.textContent='Next';next.disabled=pdbeTableState.page>=pages-1;next.addEventListener('click',()=>{pdbeTableState.page++;drawResults();});navigation.append(previous,label,next);if(pages>1)results.append(navigation);results.append(scroll);
+            }
+            let searchTimer;search.addEventListener('input',()=>{clearTimeout(searchTimer);pdbeTableState.query=search.value;pdbeTableState.page=0;searchTimer=setTimeout(drawResults,200);});
+            drawResults();
+        }
+        const PD_BE_SIM_MODES=['pdbe-sim-rsa','pdbe-sim-lipid','pdbe-sim-solvent','pdbe-sim-pore'];
+        let pdbeSimGeneration=-1,pdbeSimKind='',pdbeSimRequest=0,pdbeSimRecords=new Map(),pdbeSimStatus='';
+        async function loadPdbeSimulation(){
+            const generation=modelBuildGeneration,request=++pdbeSimRequest,records=new Map(),kind=physicsColorMode==='pdbe-sim-rsa'?'rsa':'membrane';
+            pdbeSimGeneration=generation;pdbeSimKind=kind;pdbeSimRecords=new Map();pdbeSimStatus='Loading simulation annotations…';renderPdbeSimulationInfo();updatePhysicsColourLoadingBadge();
+            const accessions=[...new Set(physicsNodes.map(node=>mutationIdentity(node.res).accession).filter(Boolean))];
+            await Promise.all(accessions.map(async accession=>{
+                const key=`${accession}:${kind}`;
+                try{
+                    const endpoint=kind==='rsa'?'simulated_rsa_classes':'simulated_membrane_interaction';
+                    const response=await fetch(`https://www.ebi.ac.uk/pdbe/api/v2/uniprot/annotations/${endpoint}/${encodeURIComponent(accession)}`);
+                    if(response.status===404){records.set(key,{empty:true});return;}
+                    if(!response.ok)throw Error(`HTTP ${response.status}`);
+                    records.set(key,PdbeSimulation.parse(await response.json(),accession,kind));
+                }catch(error){records.set(key,{error:error.message||'Request failed'});}
+            }));
+            if(request!==pdbeSimRequest||generation!==modelBuildGeneration)return;
+            pdbeSimRecords=records;pdbeSimStatus='';renderPdbeSimulationInfo();
+            if(PD_BE_SIM_MODES.includes(physicsColorMode)){updatePhysicsNodeColors();updateModel1AlignmentColors();updateAtomRepresentation();updateCartoonRepresentation();}
+            updatePhysicsColourLoadingBadge();
+        }
+        function pdbeSimulationValue(node,mode){
+            if(!node||(node.res?.entityType||'protein')!=='protein'||node.idx2==null)return null;
+            const atom=node.res.atoms2?.[node.idx2],accession=uniProtAccession(atom?.sourcePdbId),position=Number(atom?.afResSeq??atom?.resSeq);
+            return PdbeSimulation.at(pdbeSimRecords.get(`${accession}:${mode==='pdbe-sim-rsa'?'rsa':'membrane'}`),position,atom?.singleChar);
+        }
+        function pdbeSimulationColor(node,mode){
+            const values=pdbeSimulationValue(node,mode);if(!values)return '#94a3b8';
+            if(mode==='pdbe-sim-lipid')return PdbeSimulation.lipidColor(values);
+            if(mode!=='pdbe-sim-rsa')return values.has(mode.slice(9))?'#ef4444':'#94a3b8';
+            if(values.size!==1)return '#a855f7';
+            const value=[...values][0];
+            if(value.includes('exposed'))return '#ef4444';if(value.includes('buried'))return '#2563eb';if(value.includes('switch'))return '#eab308';if(value.includes('borderline'))return '#22c55e';return '#94a3b8';
+        }
+        function renderPdbeSimulationInfo(){
+            const box=document.getElementById('pdbeSimulationInfo');if(!box)return;
+            box.classList.toggle('hidden',!PD_BE_SIM_MODES.includes(physicsColorMode));if(!PD_BE_SIM_MODES.includes(physicsColorMode))return;
+            box.replaceChildren();const card=document.createElement('section');card.className='mutation-table-card';box.append(card);
+            const h=document.createElement('h2');h.className='font-semibold';h.textContent='PDBe simulation annotations';card.append(h);
+            const p=document.createElement('p');if(pdbeSimStatus){const icon=document.createElement('i');icon.className='fa-solid fa-circle-notch fa-spin mr-2 text-xs';icon.setAttribute('aria-hidden','true');p.append(icon,document.createTextNode(pdbeSimStatus));}else p.textContent='Simulation annotations are aggregated across structures and simulations, and mapped by UniProt sequence.';card.append(p);
+            const kind=physicsColorMode==='pdbe-sim-rsa'?'rsa':'membrane';
+            const key=document.createElement('p');key.className='mt-2';
+            const addKey=(text,color)=>{const span=document.createElement('span');span.style.color=color;span.textContent=text;key.append(span);};
+            if(kind==='rsa'){
+                key.append(document.createTextNode('Simulated RSA: '));
+                [['exposed','#ef4444'],['buried','#2563eb'],['switching','#eab308'],['borderline','#22c55e'],['multiple classes','#a855f7']].forEach(([label,color],index)=>{if(index)key.append(document.createTextNode(', '));addKey(label,color);});
+                key.append(document.createTextNode('; grey: unavailable.'));card.append(key);
+                const explanation=document.createElement('p');explanation.className='mt-2';explanation.textContent='Exposed residues are accessible to solvent; buried residues are less accessible. Switching indicates changing accessibility; borderline indicates an intermediate classification. Multiple classes means more than one class was returned for the residue.';card.append(explanation);
+            }else if(physicsColorMode==='pdbe-sim-lipid'){
+                key.append(document.createTextNode('Simulated lipid interactions: '));addKey('Contacts lipid head','#ef4444');key.append(document.createTextNode(', '));addKey('Contacts lipid tail','#2563eb');key.append(document.createTextNode(', '));addKey('Contacts both','#a855f7');key.append(document.createTextNode('.'));card.append(key);
+                const explanation=document.createElement('p');explanation.className='mt-2';explanation.textContent='Colours show whether residues are annotated as contacting lipid head groups, lipid acyl tails, or both across the underlying simulations.';card.append(explanation);
+            }else{
+                const descriptions={solvent:['solvent interactions','contact with solvent'],pore:['pore-facing residues','a pore-facing residue']};
+                const [label,meaning]=descriptions[physicsColorMode.slice(9)];
+                key.append(document.createTextNode(`Simulated ${label}: `));addKey('red','#ef4444');key.append(document.createTextNode(' indicates an annotation.'));card.append(key);
+                const explanation=document.createElement('p');explanation.className='mt-2';explanation.textContent=`Red marks a residue annotated as having ${meaning} in the underlying simulations. Results are aggregated across structures and simulations.`;card.append(explanation);
+            }
+            for(const [key,record] of pdbeSimRecords)if(key.endsWith(':'+kind)&&record.error){const e=document.createElement('p');e.textContent=`${key}: ${record.error}`;card.append(e);}
+            if(!pdbeSimStatus&&!pdbeSimRecords.size){const e=document.createElement('p');e.textContent='No UniProt accession available for this model.';card.append(e);}
+            if(!pdbeSimStatus&&pdbeSimRecords.size){
+                const residues=new Set(),heads=new Set(),tails=new Set();
+                for(const node of physicsNodes){
+                    const values=pdbeSimulationValue(node,physicsColorMode);if(!values)continue;
+                    const atom=node.res.atoms2?.[node.idx2];
+                    const id=JSON.stringify([node.res.c1||node.res.c2,uniProtAccession(atom?.sourcePdbId),atom?.afResSeq??atom?.resSeq,atom?.sourceAtoms?.[0]?.insertionCode||'']);
+                    if(physicsColorMode==='pdbe-sim-lipid'){if(values.has('head'))heads.add(id);if(values.has('tail'))tails.add(id);}
+                    else if(kind==='rsa'||values.has(physicsColorMode.slice(9)))residues.add(id);
+                }
+                const partial=[...pdbeSimRecords.entries()].some(([key,record])=>key.endsWith(':'+kind)&&record.error);
+                const suffix=partial?' (partial; some data could not be loaded).':'.';
+                const addCount=text=>{const count=document.createElement('p');count.className='mt-2';count.textContent=text+suffix;card.append(count);};
+                if(physicsColorMode==='pdbe-sim-lipid'){
+                    addCount(`${heads.size.toLocaleString('en-US')} residues annotated as having lipid head contact for this complex`);
+                    addCount(`${tails.size.toLocaleString('en-US')} residues annotated as having lipid tail contact for this complex`);
+                    addCount(`${[...heads].filter(id=>tails.has(id)).length.toLocaleString('en-US')} residues annotated as having both lipid head and tail contact for this complex`);
+                }else addCount(`${residues.size.toLocaleString('en-US')} annotated residues for this complex`);
+            }
+        }
+        function moleculeTypeForNode(node){
+            const atom=node?.idx2!=null?node.res.atoms2?.[node.idx2]:node?.res?.atoms1?.[node.idx1];
+            return MoleculeTypes.classify(node?.res,atom);
+        }
+        function moleculeTypeColor(node){return MoleculeTypes.styles[moleculeTypeForNode(node)]?.[1]||'#94a3b8';}
+        function renderMoleculeTypeInfo(){
+            const box=document.getElementById('moleculeTypeInfo');if(!box)return;
+            box.classList.toggle('hidden',physicsColorMode!=='molecule-type');if(physicsColorMode!=='molecule-type')return;
+            box.replaceChildren();const card=document.createElement('section');card.className='mutation-table-card';box.append(card);
+            const heading=document.createElement('h3');heading.textContent='Molecule type';card.append(heading);
+            const p=document.createElement('p');p.textContent='Select a type to highlight all matching molecules in the model.';card.append(p);
+            const present=new Set(physicsNodes.map(moleculeTypeForNode));
+            const list=document.createElement('div');list.className='uniprot-feature-list mt-2 flex flex-wrap gap-1.5';
+            for(const [type,[label,color]] of Object.entries(MoleculeTypes.styles))if(present.has(type)){
+                const button=document.createElement('button');button.type='button';const dot=document.createElement('span');dot.className='inline-block w-2 h-2 rounded-full';dot.style.backgroundColor=color;
+                button.append(dot,document.createTextNode(label));button.addEventListener('click',()=>selectMoleculeType(type));list.append(button);
+            }
+            if(!present.size){const empty=document.createElement('p');empty.textContent='No molecules available in the model.';card.append(empty);}else card.append(list);
+        }
+        function selectMoleculeType(type){
+            const results=new Map();for(const node of physicsNodes)if(moleculeTypeForNode(node)===type&&!results.has(node.res)){
+                const atom=node.idx2!=null?node.res.atoms2?.[node.idx2]:node.res.atoms1?.[node.idx1];if(atom)results.set(node.res,atom);
+            }
+            let first=true;for(const [res,atom] of results){selectLinkedEntity(res.c1,null,'chain',atom,!first,null,true);first=false;}
+            if(!first)refreshLinkedSelectionUI(linkedSelection.chain,linkedSelection.mode,linkedSelection.column);
+        }
         function updatePhysicsSelectionInfo() {
             updateAboutProteinSelection();
             renderMutationInfo();
+            renderPdbeInfo();
+            renderComparisonColourInfo(physicsColorMode);
             const box=document.getElementById('physicsSelectionInfo');
             if (!box) return;
             if (!linkedSelection) {box.classList.add('hidden');box.replaceChildren();return;}
@@ -5550,8 +5789,7 @@
         }
         document.getElementById('toggleProteinSpin')?.addEventListener('click',event=>{
             spinPaused=!spinPaused;spinLastTime=null;
-            event.currentTarget.querySelector('span').textContent=spinPaused?'Play spin':'Pause spin';
-            event.currentTarget.classList.toggle('spin-paused',spinPaused);
+            updateProteinSpinButtonVisibility();
         });
         document.getElementById('resetProteinSpin')?.addEventListener('click',()=>{
             spinPhases.clear();spinLastTime=null;
@@ -5647,9 +5885,9 @@
                     const axisCell=document.createElement('td');axisCell.className='p-2';const select=document.createElement('select');select.className='rounded-lg bg-slate-900 px-2 py-1 text-white';
                     for(const [value,label] of [['self-x','Self X'],['self-y','Self Y'],['self-z','Self Z'],...groupOptions]){const option=document.createElement('option');option.value=value;option.textContent=label;select.append(option);}axisCell.append(select);
                     const syncCell=document.createElement('td');syncCell.className='p-2';const sync=document.createElement('button');sync.type='button';sync.textContent='Sync to group';sync.className='hidden rounded-lg bg-violet-600 px-2 py-1 text-white';syncCell.append(sync);
-                    const override=()=>{const value=Number(input.value);if(!Number.isFinite(value))return;singleChainRotations.set(block,{angle:value*Math.PI/180,axisKey:select.value,overridden:true});sync.classList.toggle('hidden',!group);scheduleAnimationCapture();};
+                    const override=()=>{const value=Number(input.value);if(!Number.isFinite(value))return;singleChainRotations.set(block,{angle:value*Math.PI/180,axisKey:select.value,overridden:true});sync.classList.toggle('hidden',!group);updateProteinSpinButtonVisibility();scheduleAnimationCapture();};
                     input.addEventListener('input',override);input.addEventListener('keydown',event=>{if(event.key==='Enter')input.blur();});select.addEventListener('change',override);
-                    sync.addEventListener('click',()=>{singleChainRotations.delete(block);updateSingleChainRotations();scheduleAnimationCapture();});
+                    sync.addEventListener('click',()=>{singleChainRotations.delete(block);updateSingleChainRotations();updateProteinSpinButtonVisibility();scheduleAnimationCapture();});
                     row.append(name,cell,axisCell,syncCell);body.append(row);
                 }
             }
@@ -5672,17 +5910,26 @@
             const keyframeHasSpin=animationFrames.some((frame,index)=>
                 (animationPlaying||index!==animationSelected)&&
                 (frame.settings?.symmetry?.some(item=>keys.has(item.key)&&Math.abs(Number(item.angle))>0)||frame.settings?.chainRotations?.some(item=>item.overridden&&Math.abs(Number(item.angle))>0)));
-            for(const id of ['toggleProteinSpin','resetProteinSpin'])document.getElementById(id)?.classList.toggle('hidden',!currentHasSpin&&!keyframeHasSpin);
+            const toggle=document.getElementById('toggleProteinSpin');
+            if(toggle){
+                const inactive=!currentHasSpin;
+                toggle.classList.toggle('hidden',!keys.size&&!currentHasSpin&&!keyframeHasSpin);
+                toggle.classList.toggle('spin-paused',spinPaused||inactive);
+                toggle.disabled=inactive;
+                toggle.querySelector('span').textContent=spinPaused||inactive?'Play spin':'Pause spin';
+            }
+            document.getElementById('resetProteinSpin')?.classList.toggle('hidden',!currentHasSpin&&!keyframeHasSpin);
         }
         function updateSymmetryRotationControls(){
             const host=document.getElementById('symmetryRotationControls');if(!host?.dataset)return;
+            const spinReset=document.getElementById('resetProteinSpin');
             const keys=allSymmetryRotationGroups().map(group=>group.key+symmetryGroupName(group)).join('|');
             if(host.dataset.groupKeys!==keys){
                 host.replaceChildren();host.dataset.groupKeys=keys;
                 const rowsByType=new Map();
                 for(const [helical,title] of [[false,'Spin rate of Rotational symmetry groups'],[true,'Spin rate of Helical symmetry groups']]){
                     if(!allSymmetryRotationGroups().some(group=>!!group.localAxes===helical))continue;
-                    const section=document.createElement('section');section.className='other-control-section';
+                    const section=document.createElement('section');section.className='other-control-section';section.dataset.spinGroupType=helical?'helical':'rotational';
                     const heading=document.createElement('h3');heading.className='other-control-heading';heading.textContent=title;
                     const rows=document.createElement('div');rows.className='flex flex-wrap items-center gap-3';
                     section.append(heading,rows);host.append(section);rowsByType.set(helical,rows);
@@ -5717,6 +5964,7 @@
                     label.append(caption,input,unit,reset);rowsByType.get(!!group.localAxes).append(label);
                 });
             }
+            if(spinReset){const destination=host.querySelector('[data-spin-group-type=rotational]')||host.querySelector('[data-spin-group-type=helical]')||host;destination.append(spinReset);}
             updateProteinSpinButtonVisibility();
             host.classList.toggle('hidden',!allSymmetryRotationGroups().length);
             host.querySelectorAll('[data-symmetry-rotation]').forEach(input=>{
@@ -7811,6 +8059,7 @@
                     : ['constraint-confidence','spring-strain','membrane-score','alpha-pae','model-confidence','local-confidence','placement-2','placement-5','qmeandisco'].includes(mode) ? validationNodeColor(referenceNodeIndex,mode)
                     : mode === 'alpha-chunks' ? chunkAlignmentColor(physicsNodes[referenceNodeIndex]?.chunkAlignmentGroup)
                     : mode === 'residue-index' ? residueIndexColor(physicsNodes[referenceNodeIndex], atomIdx)
+                    : mode === 'molecule-type' ? (physicsNodes[referenceNodeIndex]?moleculeTypeColor(physicsNodes[referenceNodeIndex]):MoleculeTypes.styles[MoleculeTypes.classify({entityType:atom?.entityType,atoms1:sourceChains[chainId]},atom)]?.[1]||'#94a3b8')
                     : mode === 'chain' ? (proteinChainColors.get(groupKeyByChain.get(chainId)) || getChainColor(chainId, chainKeys))
                     : mode === 'chain-random' || mode === 'side-chains' ? getChainColor(chainId, chainKeys)
                     : mode === 'membrane' ? membraneResidueDisplayColor(referenceNodeIndex)
@@ -7819,6 +8068,8 @@
                     : mode === 'uniform' ? '#94a3b8'
                     : mode === 'protein-id' ? getProteinIdColor(sourceByChain.get(chainId))
                     : mode === 'origin' ? '#3498db'
+                    : PD_BE_SIM_MODES.includes(mode) ? pdbeSimulationColor(physicsNodes[referenceNodeIndex],mode)
+                    : mode==='pdbe-annotations' ? (pdbeFeatures(physicsNodes[referenceNodeIndex]).length?'#ef4444':'#94a3b8')
                     : mode==='mutations' ? (mutationFeatures(physicsNodes[referenceNodeIndex]).length?'#ef4444':'#94a3b8')
                     : mode==='structure-domains' ? (structureDomainColors.get(referenceNodeIndex)||'#d1d5db')
                     : mode==='ted-domains' ? tedDomainColor(afAtom)
@@ -14570,7 +14821,10 @@
                 if(!physicsNodes.length)hidePhysicsViewerLoading();
                 if (backboneLinesGroup) backboneLinesGroup.visible = true;
                 readyModelGeneration = generation;
+                if(physicsColorMode==='molecule-type')renderMoleculeTypeInfo();
                 if(physicsColorMode==='mutations')void loadMutations();
+                if(physicsColorMode==='pdbe-annotations')void loadPdbeAnnotations();
+                if(PD_BE_SIM_MODES.includes(physicsColorMode))void loadPdbeSimulation();
                 modelLoading = false;
                 if(preSimulationAnalysisGeneration===generation&&!multiReferenceBuild?.prepareOnly)globalThis.BuildTimeline?.pause();
                 modelBuildAbortController = null;
@@ -15341,6 +15595,7 @@
                 drawMorphMatrix();
             });
 
+            document.getElementById('lockAlignedResiduesDistance')?.addEventListener('input', updateLockedResiduesExplanation);
             document.getElementById('lockAlignedResiduesDistance')?.addEventListener('change', event => {
                 lockAlignedResiduesDistance = Math.max(0, Math.round(Number(event.target.value) || 0));
                 event.target.value = String(lockAlignedResiduesDistance);
@@ -16194,6 +16449,7 @@
                     if(job.provisional&&job.nodes===physicsNodes&&job.generation===modelBuildGeneration&&groupSimulation?.complete&&physicsColorMode==='pattern-variance')void updatePatternVariance(true);
                 }
                 updatePhysicsColourLoadingBadge();
+                if(physicsColorMode==='pattern-variance')renderComparisonColourInfo(physicsColorMode);
             }
         }
         function patternVarianceColor(index){
@@ -16863,6 +17119,8 @@
                 } else if (physicsColorMode === 'chain' || physicsColorMode === 'chain-random' || physicsColorMode === 'side-chains') {
                     const chainId = (node.res && (node.res.c1 || node.res.c2)) || 'A';
                     color = new THREE.Color(proteinChainColors?.get(chainId) || getChainColor(chainId, chainKeys));
+                } else if (physicsColorMode === 'molecule-type') {
+                    color = new THREE.Color(moleculeTypeColor(node));
                 } else if (physicsColorMode === 'element') {
                     color = new THREE.Color(ELEMENT_COLORS.C);
                 } else if (physicsColorMode === 'uniform') {
@@ -16870,6 +17128,10 @@
                 } else if (physicsColorMode === 'protein-id') {
                     const atom = node.idx2 !== null ? node.res.atoms2[node.idx2] : null;
                     color = new THREE.Color(getProteinIdColor(atom?.sourcePdbId));
+                } else if (PD_BE_SIM_MODES.includes(physicsColorMode)) {
+                    color = new THREE.Color(pdbeSimulationColor(node,physicsColorMode));
+                } else if (physicsColorMode==='pdbe-annotations') {
+                    color = new THREE.Color(pdbeFeatures(node).length?'#ef4444':'#94a3b8');
                 } else if (physicsColorMode==='mutations') {
                     color = new THREE.Color(mutationFeatures(node).length?'#ef4444':'#94a3b8');
                 } else if (physicsColorMode==='structure-domains') {
@@ -17233,6 +17495,8 @@
             return isSimilarAA(a, b) ? '#00c9b7' : '#0284c7';
         }
         function physicsResidueColor(atom, mode, aligned = false, counterpart = null) {
+            if (PD_BE_SIM_MODES.includes(mode)) { const node=physicsNodes.find(item=>(item.idx2!==null&&item.res.atoms2?.[item.idx2]===atom)||(item.idx1!==null&&item.res.atoms1?.[item.idx1]===atom)); return pdbeSimulationColor(node,mode); }
+            if (mode === 'pdbe-annotations') { const node=physicsNodes.find(item=>(item.idx2!==null&&item.res.atoms2?.[item.idx2]===atom)||(item.idx1!==null&&item.res.atoms1?.[item.idx1]===atom)); return pdbeFeatures(node).length?'#ef4444':'#94a3b8'; }
             if (mode === 'mutations') { const node=physicsNodes.find(item=>(item.idx2!==null&&item.res.atoms2?.[item.idx2]===atom)||(item.idx1!==null&&item.res.atoms1?.[item.idx1]===atom)); return mutationFeatures(node).length?'#ef4444':'#94a3b8'; }
             if (mode === 'aligned') return alignedResidueColor(atom, counterpart, aligned);
             if (mode === 'charge') {
@@ -17266,25 +17530,90 @@
             const chevron=document.createElement('i');chevron.className='fa-solid fa-chevron-down ml-1';chevron.setAttribute('aria-hidden','true');trigger.append(chevron);
             menu.querySelectorAll('button[data-color-mode]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.colorMode===physicsColorMode)));
         }
+        function renderComparisonColourInfo(mode){
+            const box=document.getElementById('comparisonColourInfo');if(!box)return;
+            const descriptions={
+                'rotational-symmetry':['Rotational symmetry','Shows how closely corresponding residues follow the detected rotational symmetry. Blue indicates low displacement, yellow moderate and red high; dark grey means no supported symmetry. Dashed yellow lines mark the detected axes.'],
+                'pattern-variance':['Pattern variance','Measures deviations from repeated translations and rotations of equivalent proteins, using corresponding residues. Blue indicates low deviation, yellow moderate and red high; grey means no supported pattern. Cyan axes and arrows show the detected repeat. Separate repeats are fitted independently; two copies alone cannot validate repetition.'],
+                'equivalent-protein-shape':['Equivalent protein shape','Compares each residue’s distances to other residues against the average across equivalent protein chains. Blue indicates a small difference, yellow moderate and red large; dark grey means no equivalent protein comparison is available.'],
+                'keyframe-difference':['Keyframe conformation difference',`Shows how distances to sampled residues vary across saved animation keyframes. Blue indicates little change, yellow moderate and red large; grey means unavailable. ${keyframeDifferenceNormalized?'Colours are scaled to the current model’s 95th percentile.':'Yellow corresponds to 2.5 Å and red to 5 Å or more of mean variation.'}`],
+                'difference':['PDB vs Homology model','Shows the Cα distance between each model residue and its corresponding reference residue. Blue is 0 Å, yellow is 5 Å and red is 10 Å or more. Grey, pulsing residues have no reference equivalent.'],
+                'af-difference':['AF vs Homology model','Aligns each AlphaFold chain to its current homology-model chain and shows the displacement of corresponding residues. Blue indicates a small displacement, yellow moderate and red large; grey means AlphaFold coordinates are unavailable.']
+            };
+            const entry=descriptions[mode];box.classList.toggle('hidden',!entry);box.replaceChildren();if(!entry)return;
+            const card=document.createElement('section');card.className='mutation-table-card';const h=document.createElement('h3');h.textContent=entry[0];const p=document.createElement('p');p.textContent=entry[1];card.append(h,p);box.append(card);
+            if(!linkedSelection)return;
+            const indices=[];physicsNodes.forEach((node,index)=>{if(selectionMatches(node))indices.push(index);});
+            if(!indices.length)return;
+            let values;
+            if(mode==='rotational-symmetry')values=rotationalSymmetryScores;
+            else if(mode==='pattern-variance')values=patternVarianceScores;
+            else if(mode==='equivalent-protein-shape')values=equivalentProteinShapeScores;
+            else if(mode==='keyframe-difference'){keyframeDifferenceColors();values=keyframeDifferenceCache.scores;}
+            else if(mode==='af-difference')values=afHomologyDistances();
+            const context=document.createElement('p');context.className='mt-2';
+            if(mode==='keyframe-difference'){
+                const frames=animationFrames.filter(frame=>frame.coords?.length===physicsNodes.length);
+                context.textContent=`Keyframes used: ${frames.length?frames.map((frame,index)=>frame.name||`Keyframe ${index+1}`).join(', '):'none available'}.`;
+            }else if(mode==='difference'){
+                const refs=(referenceFiles||[]).map(file=>file.pdbId).filter(Boolean);
+                context.textContent=`Reference structure${refs.length===1?'':'s'}: ${refs.length?refs.join(', '):'not available'}. Distances use the corresponding reference coordinates in the model.`;
+            }else if(mode==='af-difference')context.textContent='Compared with each chain’s starting coordinates after a rigid fit to its current model position.';
+            else context.textContent='Values compare equivalent protein chains in the displayed model.';
+            card.append(context);
+            const summary=document.createElement('p');summary.className='mt-2';summary.textContent=`Selected residues: ${indices.length.toLocaleString('en-US')}${indices.length>50?' (showing first 50)':''}.`;card.append(summary);
+            const scroll=document.createElement('div');scroll.className='mutation-table-scroll';const table=document.createElement('table');table.className='mutation-table';
+            const head=document.createElement('thead'),header=document.createElement('tr');for(const label of ['Residue','Value']){const th=document.createElement('th');th.scope='col';th.textContent=label;header.append(th);}head.append(header);table.append(head);
+            const body=document.createElement('tbody');for(const index of indices.slice(0,50)){
+                const node=physicsNodes[index],atom=node.idx2!=null?node.res.atoms2?.[node.idx2]:node.res.atoms1?.[node.idx1];
+                const value=mode==='difference'?physicsReferenceDistance(node):values?.[index];
+                const row=document.createElement('tr'),residue=document.createElement('td'),score=document.createElement('td');
+                residue.textContent=`${displayChainName(node.res.c1||node.res.c2||'')} · ${atom?.resName||'?'} ${atom?.afResSeq??atom?.resSeq??'?'}${atom?.sourceAtoms?.[0]?.insertionCode||''}`;
+                score.textContent=Number.isFinite(value)?`${value.toFixed(2)} Å`:mode==='pattern-variance'&&patternVarianceJob?'Calculating…':'Unavailable';row.append(residue,score);body.append(row);
+            }table.append(body);scroll.append(table);card.append(scroll);
+        }
+        function updateLockedResiduesExplanation(){
+            const input=document.getElementById('lockAlignedResiduesDistance'),raw=input?.value;
+            const distance=raw!==undefined&&raw!==''&&Number.isFinite(Number(raw))?Math.max(0,Math.round(Number(raw))):lockAlignedResiduesDistance;
+            const explanation=document.getElementById('lockedResiduesExplanation');
+            if(explanation)explanation.textContent=`During draft builds, aligned residues sourced from the reference are locked to reference coordinates. Other aligned residues are locked when more than ${distance} residues from an unaligned region. The combined model is unlocked.`;
+        }
         function setPhysicsColorMode(mode) {
-            const minimalUnavailable=['structure-domains','ted-domains','protein-id','aligned','locked','alpha-chunks','origin','difference','af-difference','rotational-symmetry','pattern-variance','equivalent-protein-shape','keyframe-difference','running-simulation','residue-speed','binding-sites','binding-site-type','mutations','mutation-effect-basic','spring-strain','qmeandisco','secondary'];
+            const minimalUnavailable=['structure-domains','ted-domains','protein-id','aligned','locked','alpha-chunks','origin','difference','af-difference','rotational-symmetry','pattern-variance','equivalent-protein-shape','keyframe-difference','running-simulation','residue-speed','binding-sites','binding-site-type','pdbe-annotations',...PD_BE_SIM_MODES,'mutations','mutation-effect-basic','spring-strain','qmeandisco','secondary'];
             if(window.batchMinimalBondData&&(minimalUnavailable.includes(mode)||mode.startsWith('uniprot-'))){syncPhysicsColorMenu();showWarning('This colour mode requires data not saved in a minimal batch result. Use Most data or Full session for these options.');return;}
             if(typeof multiReferenceBuild!=='undefined'&&multiReferenceBuild?.view==='aligned'){
                 if(['reference','chain','protein','equivalent','aligned','distance'].includes(mode)){multiReferenceBuild.alignedMode=mode;physicsColorMode=mode;syncPhysicsColorMenu();renderStagedPreview();}return;
             }
-            if (!['structure-domains','ted-domains','chain','chain-random','residue-index','uniform','protein-id','rotational-symmetry','pattern-variance','equivalent-protein-shape','keyframe-difference','residue-speed','running-simulation','backbone-issues','steric-clashes','binding-sites','binding-site-type','mutations','mutation-effect-basic','constraint-confidence','spring-strain','membrane-score','alpha-pae','model-confidence','local-confidence','placement-2','placement-5','qmeandisco','element','side-chains','origin','aligned','locked','alpha-chunks','membrane','membrane-placement','charge','hydrophobicity','accessible-surface-area','secondary','plddt','difference','af-difference',...Object.keys(UNI_PROT_FEATURE_MODES)].includes(mode)) return;
+            if (!['structure-domains','ted-domains','chain','molecule-type','chain-random','residue-index','uniform','protein-id','rotational-symmetry','pattern-variance','equivalent-protein-shape','keyframe-difference','residue-speed','running-simulation','backbone-issues','steric-clashes','binding-sites','binding-site-type','pdbe-annotations',...PD_BE_SIM_MODES,'mutations','mutation-effect-basic','constraint-confidence','spring-strain','membrane-score','alpha-pae','model-confidence','local-confidence','placement-2','placement-5','qmeandisco','element','side-chains','origin','aligned','locked','alpha-chunks','membrane','membrane-placement','charge','hydrophobicity','accessible-surface-area','secondary','plddt','difference','af-difference',...Object.keys(UNI_PROT_FEATURE_MODES)].includes(mode)) return;
+            const changedConfidenceMode=mode!==physicsColorMode&&['local-confidence','placement-2','placement-5'].includes(mode);
             if(['residue-speed','running-simulation'].includes(mode)&&!['residue-speed','running-simulation'].includes(physicsColorMode))resetResidueSpeedTracking();
             if(mode==='accessible-surface-area')accessibleSurfaceCache=null;
             physicsColorMode = mode;
             if(mode==='membrane-placement')membranePlacementColoursLoading=Boolean(physicsNodes.length&&physicsScene&&membranePresenceMode!=='no'&&!animationPlaying&&(membranePlacementExposureCache?.nodes!==physicsNodes||membranePlacementExposureCache?.count!==physicsNodes.length));
             syncGapScoreColor(mode);
+            renderMoleculeTypeInfo();
+            renderComparisonColourInfo(mode);
+            document.getElementById('originInfo')?.classList.toggle('hidden',mode!=='origin');
+            document.getElementById('alphaChunksInfo')?.classList.toggle('hidden',mode!=='alpha-chunks');
+            document.getElementById('alignedResiduesInfo')?.classList.toggle('hidden',mode!=='aligned');
+            document.getElementById('lockedResiduesInfo')?.classList.toggle('hidden',mode!=='locked');
+            updateLockedResiduesExplanation();
+            document.getElementById('bindingSiteInfo')?.classList.toggle('hidden',mode!=='binding-sites');
+            document.getElementById('bindingSiteTypeInfo')?.classList.toggle('hidden',mode!=='binding-site-type');
+            document.getElementById('structureDomainInfo')?.classList.toggle('hidden',mode!=='structure-domains');
+            document.getElementById('tedDomainInfo')?.classList.toggle('hidden',mode!=='ted-domains');
             if(mode==='structure-domains')structureDomainColors=calculateStructureDomains(physicsNodes);
             if(mode==='ted-domains')void loadTedDomains();
             if(mode==='mutations'&&mutationGeneration!==modelBuildGeneration)void loadMutations();
+            if(mode==='pdbe-annotations'&&pdbeGeneration!==modelBuildGeneration)void loadPdbeAnnotations();
+            if(PD_BE_SIM_MODES.includes(mode)&&(pdbeSimGeneration!==modelBuildGeneration||pdbeSimKind!==(mode==='pdbe-sim-rsa'?'rsa':'membrane')))void loadPdbeSimulation();
+            renderPdbeSimulationInfo();
+            renderPdbeInfo();
             renderMutationInfo();
             if(typeof multiReferenceBuild!=='undefined'&&multiReferenceBuild&&stagedLiveView())multiReferenceBuild.liveColorMode=mode;
             syncPhysicsColorMenu();
             updateUniProtFetchingBadge();
+            if(changedConfidenceMode)validationState.colourReadyVersions?.delete(mode);
             if(mode==='alpha-pae'||mode==='constraint-confidence'||['model-confidence','local-confidence','placement-2','placement-5'].includes(mode))void loadValidationPae();
             if(['spring-strain','membrane-score'].includes(mode))calculateValidationPairs();
             if(mode==='qmeandisco'&&!validationState.qmean){document.getElementById('validationReport').open=true;renderValidationReport();}
@@ -17293,6 +17622,7 @@
             if(mode==='rotational-symmetry')updateRotationalSymmetry(true);
             if(mode==='equivalent-protein-shape')updateEquivalentProteinShape(true);
             else {if(rotationalSymmetryAxes)rotationalSymmetryAxes.visible=false;document.getElementById('toggleSymmetryAxes')?.classList.add('hidden');}
+            if(['pattern-variance','rotational-symmetry','equivalent-protein-shape'].includes(mode))renderComparisonColourInfo(mode);
             updateLipidColors();
             membraneRepelledColorMask=null;
             physicsOriginColorMode = mode === 'origin';
@@ -17303,6 +17633,7 @@
             document.getElementById('physicsLockedConfidenceKey')?.classList.toggle('hidden',!['constraint-confidence','model-confidence','local-confidence','placement-2','placement-5'].includes(mode));
             document.getElementById('originFilterBtns')?.classList.toggle('hidden', !physicsOriginColorMode);
             const keys = {
+                'molecule-type':'Molecule type: colours identify protein, DNA, RNA, ATP, ADP, water, ions and other ligands. Select a type in the left panel to highlight matching molecules.',
                 chain:'Chain: chains with the same protein ID share a colour family, with a different shade for each chain.',
                 'chain-random':'Chain (random): each chain has a distinct colour.',
                 'residue-index':'Residue index: residues are coloured from <span style="color:#0000ff">blue</span> at the start of each protein to <span style="color:#ff0000">red</span> at the shared maximum protein length.',
@@ -17318,8 +17649,13 @@
                 'residue-speed':'Residue speed: <span style="color:#38bdf8">stationary or slow</span> → <span style="color:#facc15">moderate</span> → <span style="color:#ef4444">fast</span>. Colours use smoothed movement in Å/s; non-protein atoms are grey. The scale is fixed unless normalisation is enabled.',
                 'binding-sites':'Binding sites: each distinct contact patch has its own colour; grey residues are outside binding sites.',
                 'binding-site-type':'Binding site type: contact patches between the same pair of molecule types share a colour; grey residues are outside binding sites.',
+                'pdbe-sim-rsa':'Simulated RSA: <span style="color:#ef4444">exposed</span>, <span style="color:#2563eb">buried</span>, <span style="color:#eab308">switching</span>, <span style="color:#22c55e">borderline</span>; <span style="color:#a855f7">multiple classes</span>; grey: unavailable.',
+                'pdbe-sim-lipid':'Simulated lipid interactions: <span style="color:#ef4444">contacts lipid head</span>, <span style="color:#2563eb">contacts lipid tail</span>, <span style="color:#a855f7">contacts both</span>.',
+                'pdbe-sim-solvent':'Simulated solvent interactions: red indicates an annotation.',
+                'pdbe-sim-pore':'Simulated pore-facing residues: red indicates an annotation.',
+                'pdbe-annotations':'PDBe literature annotations: <span style="color:#ef4444">red</span> residues have AI-mined literature mentions; grey means none found or unavailable.',
                 mutations:'Mutations: <span style="color:#ef4444">red</span> residues have UniProt mutation or variant annotations; grey residues have none or data is unavailable.',
-                'mutation-effect-basic':'Mutation effect (basic): <span style="color:#38bdf8">low</span> → <span style="color:#facc15">moderate</span> → <span style="color:#ef4444">high</span> structural priority from burial, inter-protein binding sites, plausible salt bridges and hydrogen bonds, disulfides, ligand contacts, and membrane association. This is a heuristic, not a measured or predicted mutation effect; grey means structure coordinates are unavailable.',
+                'mutation-effect-basic':'Mutation effect (predicted): <span style="color:#38bdf8">low</span> → <span style="color:#facc15">moderate</span> → <span style="color:#ef4444">high</span> structural priority from burial, inter-protein binding sites, plausible salt bridges and hydrogen bonds, disulfides, ligand contacts, and membrane association. This is a heuristic, not a measured or predicted mutation effect; grey means structure coordinates are unavailable.',
                 'constraint-confidence':'Constraint confidence: continuous <span style="color:#FF7D45">orange</span> → <span style="color:#FFDB13">yellow</span> → <span style="color:#65CBF3">light blue</span> → <span style="color:#0053D6">dark blue</span> (weak → strong) evidence support, averaged over active restraints at each residue. PAE is weighted more than pLDDT; grey means unavailable.',
                 'spring-strain':'Spring compression / stretch: <span style="color:#38bdf8">compressed</span> ← <span style="color:#a855f7">at target</span> → <span style="color:#ef4444">stretched</span>. Each residue shows the mean signed strain of its active distance restraints; grey means no scored restraints.',
                 'membrane-score':'Membrane placement confidence: <span style="color:#ef4444">low</span> → <span style="color:#38bdf8">high</span> confidence in the inferred membrane placement. Grey means unavailable or no membrane detected.',
@@ -19988,13 +20324,14 @@
         if (physicsColorSelect && physicsColorMenu && physicsColorMenuButton) {
             const colorOptions=new Map([...physicsColorSelect.options].map(option=>[option.value,option]));
             const colorColumns=[
-                [['Main',['running-simulation','chain','chain-random','protein-id','residue-index','secondary','model-confidence','local-confidence','placement-2','placement-5','uniform']],
-                 ['Properties',['backbone-issues','steric-clashes','side-chains','element','charge','hydrophobicity','accessible-surface-area','mutations','mutation-effect-basic','residue-speed']]],
+                [['Main',['running-simulation','chain','molecule-type','chain-random','protein-id','residue-index','secondary','model-confidence','local-confidence','placement-2','placement-5','uniform']],
+                 ['Properties',['backbone-issues','steric-clashes','side-chains','element','charge','hydrophobicity','accessible-surface-area','mutations','mutation-effect-basic']]],
                 [['Regions',['structure-domains','ted-domains','binding-sites','binding-site-type','aligned','locked','alpha-chunks','origin']],
                  ['Comparison',['rotational-symmetry','pattern-variance','equivalent-protein-shape','keyframe-difference','difference','af-difference']],
-                 ['Scores',['constraint-confidence','alpha-pae','plddt','spring-strain']]],
+                 ['Scores',['alpha-pae','plddt','constraint-confidence','spring-strain']]],
                 [['Membrane',['membrane','membrane-placement']],
-                 ['UniProt',['uniprot-topological','uniprot-domain','uniprot-transmembrane','uniprot-intramembrane','uniprot-active-site','uniprot-binding-site','uniprot-signal','uniprot-transit','uniprot-region','uniprot-motif','uniprot-modified','uniprot-glycosylation','uniprot-disulfide']]]
+                 ['UniProt',['uniprot-topological','uniprot-domain','uniprot-transmembrane','uniprot-intramembrane','uniprot-active-site','uniprot-binding-site','uniprot-signal','uniprot-transit','uniprot-region','uniprot-motif','uniprot-modified','uniprot-glycosylation','uniprot-disulfide']],
+                 ['PDBe',['pdbe-annotations',...PD_BE_SIM_MODES]] ]
             ];
             const addColorButton=(value,group)=>{
                 const option=colorOptions.get(value);if(!option)return;
@@ -20014,7 +20351,7 @@
                 const column=document.createElement('div');column.className='color-menu-column';
                 for(const [heading,values] of categories){
                     const group=document.createElement('section');group.className='color-menu-group';
-                    const title=document.createElement('h3');title.textContent=heading;group.append(title);
+                    const title=document.createElement('h3');title.textContent=heading;if(heading==='PDBe')title.style.textTransform='none';group.append(title);
                     values.forEach(value=>addColorButton(value,group));column.append(group);
                 }
                 physicsColorMenu.append(column);
@@ -21548,7 +21885,7 @@
             for(const id of ['quickPlayAnimationBtn','animationPlay']){
                 const button=animationEl(id);if(!button)continue;
                 const icon=document.createElement('i');icon.className=`fa-solid ${conformationOptimization?'fa-stop':animationPlaying?'fa-pause':'fa-play'} mr-1`;icon.setAttribute('aria-hidden','true');
-                const label=conformationOptimization?'Cancel optimisation':animationPreparing?'Preparing…':animationPlaying?'Pause':id==='animationPlay'?'Play':'Play animation';
+                const label=conformationOptimization?'Cancel optimisation':animationPreparing?'Preparing…':animationPlaying?'Pause':id==='animationPlay'?'Play':'Animation';
                 button.replaceChildren(icon,document.createTextNode(label));button.disabled=animationPreparing&&!conformationOptimization;
             }
             animationEl('loopAnimation')?.setAttribute('aria-pressed',String(animationLoop));
@@ -22680,7 +23017,8 @@
             const paePending=paeMode&&validationState.paeLoading&&validationState.paeVersion===validationState.version;
             const surfacePending=physicsRepresentation==='surface'&&Boolean(atomRepresentation?.pending);
             if(modelLoading){badge.classList.add('hidden');return;}
-            const otherPending=(physicsColorMode==='membrane-placement'&&membranePlacementColoursLoading)
+            const pdbePending=(physicsColorMode==='pdbe-annotations'&&Boolean(pdbeStatus))||(physicsColorMode.startsWith('pdbe-sim-')&&Boolean(pdbeSimStatus));
+            const otherPending=pdbePending||(physicsColorMode==='membrane-placement'&&membranePlacementColoursLoading)
                 ||(physicsColorMode==='ted-domains'&&tedDomainPending===modelBuildGeneration)
                 ||(physicsColorMode==='mutations'&&Boolean(mutationStatus))
                 ||(physicsColorMode==='pattern-variance'&&Boolean(patternVarianceJob))
@@ -22688,7 +23026,7 @@
             const pending=otherPending||(scoreMode&&(paePending||validationRefreshPending))||surfacePending;
             const ready=validationState.colourReadyVersions??(validationState.colourReadyVersions=new Map());
             if(!pending)ready.set(physicsColorMode,validationState.version);
-            badge.classList.toggle('hidden',!pending||ready.get(physicsColorMode)===validationState.version);
+            badge.classList.toggle('hidden',!pending||(!pdbePending&&ready.get(physicsColorMode)===validationState.version));
         }
         // Async confidence data can arrive while the viewer is idle. Update all
         // representations and schedule a frame, rather than waiting for orbit input.
