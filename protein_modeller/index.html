@@ -59,7 +59,7 @@
         #chainMergingDownload:disabled{opacity:.45;cursor:not-allowed}
         .physics-graph-summary{color:#e2e8f0;font-size:14px;display:flex;align-items:center;justify-content:space-between;cursor:pointer;list-style:none}
         .physics-graph-summary::-webkit-details-marker{display:none}
-        .simulation-step-details > summary{display:flex;align-items:center;justify-content:space-between;gap:1rem;cursor:pointer;list-style:none;padding:.65rem .8rem;border:1px solid #475569;border-radius:.5rem;background:#1e293b;color:#e2e8f0;font-size:.875rem;font-weight:600}
+        .simulation-step-details > summary{display:flex;align-items:center;justify-content:space-between;gap:1rem;cursor:pointer;list-style:none;padding:.65rem .8rem;border:0;border-radius:.5rem;background:#1e293b;color:#e2e8f0;font-size:.875rem;font-weight:600}
         .simulation-step-details > summary::-webkit-details-marker{display:none}
         .simulation-step-details > summary:hover{background:#334155}
         .simulation-step-details > summary:focus-visible{outline:2px solid #2dd4bf;outline-offset:3px}
@@ -1184,7 +1184,7 @@ body.light-mode .complex-ai-assistant {background:#e2e8f0;color:#1e293b;}
 body.light-mode .complex-ai {background:#fff;color:#1e293b;border-color:#cbd5e1}
 body.light-mode #complexAiQuestion {background:white;border-color:#cbd5e1}
 </style>
-    <link rel="stylesheet" href="app-pages.css?v=183">
+    <link rel="stylesheet" href="app-pages.css?v=187">
 </head>
 <body class="bg-slate-950 text-slate-100 min-h-screen flex flex-col">
 
@@ -1406,69 +1406,6 @@ body.light-mode #complexAiQuestion {background:white;border-color:#cbd5e1}
                     <div class="flex items-center gap-2"><label for="afMolstarColorSelect" class="text-[11px] text-slate-300">Colour</label><select id="afMolstarColorSelect" data-action-change="4" class="bg-slate-950 border border-teal-700/50 text-slate-200 rounded px-2 py-1 text-[11px]"><option value="chain">Colour by chain</option><option value="plddt">Colour by pLDDT</option></select><div id="AFResCount" class="text-[11px] font-mono" style="color: #2eccbf;">0 Residues</div></div>
                 </div>
                 <div id="molstar-container-2" class="w-full flex-1 relative bg-black"></div>
-            </div>
-        </div>
-
-        <!-- Section 2: Sequence Alignment & Chain Equivalence Table -->
-        <div class="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden shadow-lg">
-            <div class="bg-slate-800/80 px-5 py-3 border-b border-slate-700 flex flex-wrap justify-between items-center gap-2">
-                <div>
-                    <h2 class="font-semibold text-sm text-white flex items-center gap-2">
-                        <i class="fa-solid fa-align-left text-indigo-400"></i> Sequence Alignment & Equivalent Chains
-                    </h2>
-                </div>
-                <div class="flex items-center gap-2"><button id="sequenceAlignmentDownloadBtn" type="button" data-action-click="12" class="bg-slate-800 hover:bg-slate-700 text-slate-200 px-2.5 py-1.5 rounded text-xs border border-slate-700"><i class="fa-solid fa-download"></i> Download CSV</button><div id="matchSummaryBadge" class="text-xs bg-indigo-500/10 text-indigo-300 px-3 py-1 rounded-full border border-indigo-500/20 font-medium">
-                    Calculating matches...
-                </div></div>
-            </div>
-
-            <div class="overflow-x-auto">
-                <table class="w-full text-left border-collapse text-xs">
-                    <thead>
-                        <tr class="bg-slate-950/80 text-slate-400 uppercase tracking-wider text-[11px] border-b border-slate-800">
-                            <th class="py-3 px-4">Reference PDB Chain</th>
-                            <th class="py-3 px-4">Length (PDB)</th>
-                            <th class="py-3 px-4">Equivalent AlphaFold Chain</th>
-                            <th id="preferredNameHeader" class="hidden py-3 px-4">Prefered name</th>
-                            <th class="py-3 px-4">Length (AF)</th>
-                            <th class="py-3 px-4">Sequence Identity</th>
-                            <th class="py-3 px-4">Sequence Similarity</th>
-                            <th class="py-3 px-4">TM-score</th>
-                            <th class="py-3 px-4">RMSD</th>
-                            <th class="py-3 px-4">Average TM-aligned Cα pair distance</th>
-                            <th class="py-3 px-4 text-center">Status</th>
-                            <th class="py-3 px-4 text-center w-[138px]">Action</th>
-                        </tr>
-                    </thead>
-                    <tbody id="alignmentTableBody" class="divide-y divide-slate-800/60 font-mono">
-                    </tbody>
-                </table>
-            </div>
-
-            <!-- Expandable Alignment Inspector Drawer -->
-            <div id="alignmentInspector" class="hidden border-t border-slate-800 bg-slate-950 p-4">
-                <div class="flex justify-between items-center mb-3">
-                    <div class="flex flex-wrap items-center gap-3"><h4 id="alignmentInspectorTitle" class="text-xs font-semibold text-indigo-300 font-mono">Alignment View</h4><button id="alignmentDistanceBtn" type="button" data-action-click="13" aria-pressed="false" class="px-3 py-1.5 rounded text-xs bg-slate-800 text-slate-200">Colour by PDB-AF TM-aligned distance</button><label class="text-xs text-slate-300">Edit match <select id="editChainMatch" class="bg-slate-800 text-slate-100 rounded-lg px-2 py-1.5"></select></label></div>
-                    <button data-action-click="14" class="text-slate-400 hover:text-white text-xs"><i class="fa-solid fa-xmark"></i> Close</button>
-                </div>
-                <div id="alignmentDistanceLegend" class="hidden mb-3 text-xs text-slate-400">TM-aligned Cα pair distance: <span style="color:#38bdf8">0 Å</span> <span class="inline-block w-32 h-2 rounded" style="background:linear-gradient(to right,#38bdf8,#facc15,#ef4444)"></span> <span style="color:#ef4444">10 Å or more</span> · Grey: no paired residue. Hover a letter for its distance.</div>
-                <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
-                    <div id="alignmentSequencePanel" class="min-h-[440px] h-full">
-                        <div id="alignmentCodeBox" class="bg-slate-900 border border-slate-800 p-3 rounded-lg overflow-x-auto font-mono-code text-xs leading-relaxed text-slate-300 h-full min-h-[440px]">
-                        </div>
-                    </div>
-                    <div id="alignment3dPanel">
-                <div class="flex flex-wrap items-center gap-4 text-xs text-slate-400">
-                    <span style="color:#3498db">● Reference PDB</span><span style="color:#2eccbf">● AlphaFold</span>
-                    <span>Drag to rotate · Right-drag or Shift-drag to pan · Scroll to zoom</span>
-                    <button type="button" data-action-click="15" class="px-2 py-1 rounded bg-slate-800 text-slate-200">Reset view</button>
-                    <span id="alignmentTmMetrics"></span>
-                </div>
-                <div class="flex flex-wrap gap-5 items-center p-3 text-xs text-slate-300">
-<label>Residue size <output id="alignmentResidueValue">1.0×</output> <input aria-label="alignment residue size" type="range" min="0" max="3" step="0.1" value="1" data-action-input="2"></label>
-<label>Backbone size <output id="alignmentBackboneValue">2.0×</output> <input aria-label="alignment backbone size" type="range" min="0" max="8" step="0.1" value="2" data-action-input="3"></label></div><div id="alignmentTmViewer" class="mt-3 w-full h-[360px] bg-slate-950 rounded-lg border border-slate-800"></div>
-                    </div>
-                </div>
             </div>
         </div>
 
@@ -1846,19 +1783,8 @@ body.light-mode #complexAiQuestion {background:white;border-color:#cbd5e1}
 
             <div class="viewer-model-actions"><button id="viewerModelOverview" type="button" class="viewer-model-action">Model overview <i class="fa-solid fa-arrow-right" aria-hidden="true"></i></button><div class="relative"><button id="viewerDownloadBtn" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="downloadMenu" class="viewer-model-action">Download <i class="fa-solid fa-chevron-down" aria-hidden="true"></i></button></div><button id="extendPatternsAiBtn" type="button" class="viewer-model-action" hidden>Extend patterns (AI)</button><button id="generateAnimationAiBtn" type="button" class="viewer-model-action">Generate animation (AI)</button></div>
             <section id="mutationInfo" class="hidden border-t border-slate-800 bg-slate-900/90 px-5 py-4 text-sm text-slate-300" aria-live="polite"></section><section id="aboutProteinComplex" class="about-protein-complex border-t border-slate-800 bg-slate-900/90"><h2 class="px-5 py-3 text-sm font-semibold text-white"><span id="complexAiTitle">About this protein complex</span></h2><section id="complexAi" class="complex-ai"><div class="complex-ai-heading"><strong>AI overview</strong></div><button id="complexAiRefresh" type="button" class="bg-slate-800 hover:bg-slate-700 text-slate-200 px-2.5 py-1.5 font-semibold">Generate</button><div id="complexAiSummary" class="complex-ai-text"></div><div id="complexAiChat" class="complex-ai-chat" role="log" aria-label="Protein complex conversation" hidden></div><p id="complexAiStatus" role="status"></p><form id="complexAiForm"><input id="complexAiQuestion" aria-label="Ask about this protein complex" placeholder="Connect an AI to chat" required maxlength="10000"><button id="complexAiSend" type="submit" aria-label="Send message" title="Send message" disabled><i class="fa-solid fa-arrow-up" aria-hidden="true"></i></button></form></section><details id="uniProtInfoDisclosure" open><summary><span>UniProt info</span><i class="fa-solid fa-chevron-down" aria-hidden="true"></i></summary><div id="aboutProteinComplexContent" class="px-5 pb-4 text-sm text-slate-300">UniProt information will appear when available.</div></details></section>
-            <button id="physicsControlsToggle" type="button" aria-expanded="false" aria-controls="physicsControlsPanel" class="w-full bg-slate-900/90 hover:bg-slate-800 border-t border-slate-800 px-5 py-3 text-left text-sm font-semibold text-white"><i class="fa-solid fa-atom text-emerald-400 mr-2" aria-hidden="true"></i>Build stats <i id="physicsControlsChevron" class="fa-solid fa-chevron-down ml-2" aria-hidden="true"></i></button>
+            <button id="physicsControlsToggle" type="button" aria-expanded="false" aria-controls="physicsControlsPanel" class="w-full bg-slate-900/90 hover:bg-slate-800 border-t border-slate-800 px-5 py-3 text-left text-sm font-semibold text-white"><i class="fa-solid fa-atom text-emerald-400 mr-2" aria-hidden="true"></i>Build process <i id="physicsControlsChevron" class="fa-solid fa-chevron-down ml-2" aria-hidden="true"></i></button>
             <div id="physicsControlsPanel" class="hidden">
-                <details class="bg-slate-950 px-5 py-3 border-b border-slate-800 text-xs text-slate-400">
-                    <summary class="cursor-pointer">Performance diagnostics</summary>
-                    <div class="flex flex-wrap gap-2 mt-3">
-                        <button id="recordPerformanceBtn" type="button" class="px-3 py-2 rounded bg-slate-800 text-white">Record performance (60 seconds)</button>
-                        <button id="downloadPerformanceBtn" type="button" disabled class="px-3 py-2 rounded bg-slate-800 text-white disabled:opacity-50">Download performance report</button>
-                    </div>
-                    <p id="performanceRecordingStatus" role="status" class="mt-2">Start before reproducing a stall. The report stays on your computer.</p>
-                    <pre id="performanceRecordingSummary" class="mt-2 whitespace-pre-wrap"></pre>
-                    <details class="mt-2"><summary class="cursor-pointer">Report data</summary><textarea id="performanceReportData" aria-label="Performance report JSON" readonly class="w-full h-36 bg-slate-900 mt-2 text-xs"></textarea></details>
-                </details>
-                <div class="bg-slate-950 px-5 py-3 border-b border-slate-800 text-xs text-slate-400"><p class="text-xs text-slate-400">AF <i class="fa-solid fa-arrow-right" aria-label="to"></i> PDB TM alignment aligns each AlphaFold chain to the reference PDB. The simulation relaxes each subunit and its current neighbours in groups, keeping other subunits fixed.</p></div>
                 <div class="bg-slate-950 px-5 py-3 border-b border-slate-800 flex flex-wrap items-center gap-2 text-xs">
                     <span hidden><i id="physicsPauseIcon"></i><span id="physicsPauseText"></span></span>
                     <button id="downloadAiDialogue" type="button" class="bg-slate-700 hover:bg-slate-600 text-white font-medium px-3 py-1.5 rounded-lg text-xs flex items-center gap-1.5"><i class="fa-solid fa-download" aria-hidden="true"></i> All AI dialogue</button>
@@ -1869,7 +1795,89 @@ body.light-mode #complexAiQuestion {background:white;border-color:#cbd5e1}
 
                 </div>
 <section class="build-timeline" aria-label="Build timeline"><div class="build-stats-heading"><h3>Build timeline</h3><span>Total elapsed <strong id="buildTimelineTotal">—</strong></span></div><ol id="buildTimelineRows"><li>Stage timings appear when a search or build starts.</li></ol><p>Matrix times count numerical calculation only, excluding rendering and waiting. Other stages show elapsed wall time; total includes time between stages, except the wait before starting simulation.</p></section>
-<section class="build-stats" aria-label="Build statistics"><div class="build-stats-heading"><div><h3>Build overview</h3><p>Alignment quality and live simulation activity</p><p id="buildCompletionSummary" role="status" hidden></p></div>                        </div><dl class="build-stats-grid"><div class="build-stat"><dt>Active sim. residues</dt><dd id="activeSimulationResidueCount" class="text-sky-400">0</dd><p>Active subunits · excluding reference-locked residues</p></div>
+        <!-- Section 2: Sequence Alignment & Chain Equivalence Table -->
+        <div class="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden shadow-lg">
+            <div class="bg-slate-800/80 px-5 py-3 border-b border-slate-700 flex flex-wrap justify-between items-center gap-2">
+                <div>
+                    <h2 class="font-semibold text-sm text-white flex items-center gap-2">
+                        <i class="fa-solid fa-align-left text-indigo-400"></i> Sequence Alignment & Equivalent Chains
+                    </h2>
+                </div>
+                <div class="flex items-center gap-2"><button id="sequenceAlignmentDownloadBtn" type="button" data-action-click="12" class="bg-slate-800 hover:bg-slate-700 text-slate-200 px-2.5 py-1.5 rounded text-xs border border-slate-700"><i class="fa-solid fa-download"></i> Download CSV</button><div id="matchSummaryBadge" class="text-xs bg-indigo-500/10 text-indigo-300 px-3 py-1 rounded-full border border-indigo-500/20 font-medium">
+                    Calculating matches...
+                </div></div>
+            </div>
+
+            <div class="overflow-x-auto">
+                <table class="w-full text-left border-collapse text-xs">
+                    <thead>
+                        <tr class="bg-slate-950/80 text-slate-400 uppercase tracking-wider text-[11px] border-b border-slate-800">
+                            <th class="py-3 px-4">Reference PDB Chain</th>
+                            <th class="py-3 px-4">Length (PDB)</th>
+                            <th class="py-3 px-4">Equivalent AlphaFold Chain</th>
+                            <th id="preferredNameHeader" class="hidden py-3 px-4">Prefered name</th>
+                            <th class="py-3 px-4">Length (AF)</th>
+                            <th class="py-3 px-4">Sequence Identity</th>
+                            <th class="py-3 px-4">Sequence Similarity</th>
+                            <th class="py-3 px-4">TM-score</th>
+                            <th class="py-3 px-4">RMSD</th>
+                            <th class="py-3 px-4">Average TM-aligned Cα pair distance</th>
+                            <th class="py-3 px-4 text-center">Status</th>
+                            <th class="py-3 px-4 text-center w-[138px]">Action</th>
+                        </tr>
+                    </thead>
+                    <tbody id="alignmentTableBody" class="divide-y divide-slate-800/60 font-mono">
+                    </tbody>
+                </table>
+            </div>
+
+            <!-- Expandable Alignment Inspector Drawer -->
+            <div id="alignmentInspector" class="hidden border-t border-slate-800 bg-slate-950 p-4">
+                <div class="flex justify-between items-center mb-3">
+                    <div class="flex flex-wrap items-center gap-3"><h4 id="alignmentInspectorTitle" class="text-xs font-semibold text-indigo-300 font-mono">Alignment View</h4><button id="alignmentDistanceBtn" type="button" data-action-click="13" aria-pressed="false" class="px-3 py-1.5 rounded text-xs bg-slate-800 text-slate-200">Colour by PDB-AF TM-aligned distance</button><label class="text-xs text-slate-300">Edit match <select id="editChainMatch" class="bg-slate-800 text-slate-100 rounded-lg px-2 py-1.5"></select></label></div>
+                    <button data-action-click="14" class="text-slate-400 hover:text-white text-xs"><i class="fa-solid fa-xmark"></i> Close</button>
+                </div>
+                <div id="alignmentDistanceLegend" class="hidden mb-3 text-xs text-slate-400">TM-aligned Cα pair distance: <span style="color:#38bdf8">0 Å</span> <span class="inline-block w-32 h-2 rounded" style="background:linear-gradient(to right,#38bdf8,#facc15,#ef4444)"></span> <span style="color:#ef4444">10 Å or more</span> · Grey: no paired residue. Hover a letter for its distance.</div>
+                <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+                    <div id="alignmentSequencePanel" class="min-h-[440px] h-full">
+                        <div id="alignmentCodeBox" class="bg-slate-900 border border-slate-800 p-3 rounded-lg overflow-x-auto font-mono-code text-xs leading-relaxed text-slate-300 h-full min-h-[440px]">
+                        </div>
+                    </div>
+                    <div id="alignment3dPanel">
+                <div class="flex flex-wrap items-center gap-4 text-xs text-slate-400">
+                    <span style="color:#3498db">● Reference PDB</span><span style="color:#2eccbf">● AlphaFold</span>
+                    <span>Drag to rotate · Right-drag or Shift-drag to pan · Scroll to zoom</span>
+                    <button type="button" data-action-click="15" class="px-2 py-1 rounded bg-slate-800 text-slate-200">Reset view</button>
+                    <span id="alignmentTmMetrics"></span>
+                </div>
+                <div class="flex flex-wrap gap-5 items-center p-3 text-xs text-slate-300">
+<label>Residue size <output id="alignmentResidueValue">1.0×</output> <input aria-label="alignment residue size" type="range" min="0" max="3" step="0.1" value="1" data-action-input="2"></label>
+<label>Backbone size <output id="alignmentBackboneValue">2.0×</output> <input aria-label="alignment backbone size" type="range" min="0" max="8" step="0.1" value="2" data-action-input="3"></label></div><div id="alignmentTmViewer" class="mt-3 w-full h-[360px] bg-slate-950 rounded-lg border border-slate-800"></div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+                <section id="chainMergingSection" class="build-stats" aria-labelledby="chainMergingTitle">
+                    <div class="build-stats-heading"><div><h3 id="chainMergingTitle">Chain-merging</h3><p>Reference fragments positioned along each full AlphaFold sequence</p></div><button id="chainMergingDownload" type="button" disabled class="bg-slate-800 hover:bg-slate-700 text-slate-200 px-3 py-1.5 rounded-lg text-xs border border-slate-700"><i class="fa-solid fa-download mr-1" aria-hidden="true"></i>Download chain-merging data</button></div>
+                    <details style="margin-bottom:12px"><summary style="cursor:pointer;font-weight:600">Chain-merging explanation</summary><div class="chain-merging-summary">
+                        <p>A reference structure can represent parts of one protein as separate chains. The app compares those fragments with AlphaFold protein sequences and can combine compatible fragments into one model chain, retaining their reference positions as structural evidence.</p>
+                        <p><strong>Finding candidates.</strong> Fragments must match the same AlphaFold protein and normally come from the same reference structure. They must have aligned residues, meet the sequence-matching threshold, and overlap by no more than three aligned residues. A possible connection must be close enough in the reference structure to be spanned by the length of the corresponding AlphaFold sequence. Sequence-only AlphaFold inputs are not used for this merging step.</p>
+                        <p><strong>Choosing groups.</strong> The app considers groups of up to five fragments. It places their aligned residues in AlphaFold sequence order, including interleaved fragments, and checks each transition between fragments against the available AlphaFold backbone length. Among eligible groups, it first tries to maximise the number of joins, then minimise the total distance of those transitions in the reference structure. Each fragment can belong to only one group.</p>
+                        <p><strong>Search limits.</strong> For candidate networks of up to 12 fragments, the app searches all eligible paths within the candidate network and finds the best assignment under these rules. For larger networks, it uses a bounded search, so the best possible assignment is not guaranteed. A warning is shown on affected protein plots. These rules do not explicitly prevent connections from crossing or measure their physical plausibility beyond the distance checks.</p>
+                        <p>The summary lists the selected merges. The 3D view shows reference fragments and their sequence-order transitions; the plots below show where each fragment aligns along the AlphaFold sequence. Download chain-merging data for the candidate connections, selected groups and search status.</p>
+                    </div></details>
+                    <details><summary style="cursor:pointer;font-weight:600">Chain-merging summary</summary><div id="chainMergingSummary" class="chain-merging-summary"><p>Reference structures may split one protein into separate chains or fragments. The app joins compatible fragments that align to the same AlphaFold protein so they can be modelled as one chain, while preserving the reference arrangement.</p><p>Build a model to see merged chains.</p></div></details>
+                    <details id="chainMerging3DPanel" style="margin:12px 0"><summary style="cursor:pointer;font-weight:600">Chain-merging 3D view</summary><p class="chain-merging-key" style="margin-top:10px">Drag to rotate; right-drag to pan; scroll to zoom. Solid lines connect each reference chain's endpoints; dashed lines connect consecutive reference fragments along the model sequence.</p><div id="chainMerging3DVisibility" role="group" aria-label="Protein visibility in 3D view" style="display:flex;flex-wrap:wrap;gap:8px 16px;margin:10px 0;color:#cbd5e1;font-size:12px"></div><canvas id="chainMerging3DCanvas" aria-label="Interactive 3D view of reference chain endpoints and merged connections" style="display:block;width:100%;height:600px;background:#0f172a;border:1px solid #334155;border-radius:6px;touch-action:none"></canvas><p id="chainMerging3DStatus" class="chain-merging-caption" role="status">Build a model to see reference chains.</p></details>
+                    <p class="chain-merging-key">Click a row to select its chain in the 3D viewer; Shift-click to select multiple. Fragments on the same coloured row share one AlphaFold copy. Dashed lines connect merged fragments; grey fragments are not merged. Missing sections within a chain are shown at half opacity. Positions use AlphaFold sequence numbering.</p>
+                    <div id="chainMergingDiagrams"><p class="chain-merging-empty">Build a model to see reference fragments aligned to each AlphaFold sequence.</p></div>
+                </section>
+
+                <section class="build-stats" aria-labelledby="sequenceCoverageTitle"><details><summary id="sequenceCoverageTitle" style="cursor:pointer;font-weight:600">Sequence coverage</summary><div class="build-stats-heading" style="margin-top:10px"><div><p>Overlap groups connect PDBs within each conformation when they share at least five aligned residues across proteins. AlphaFold sequence from top to bottom. Best match across chains: blue identical, cyan similar (BLOSUM62 &gt; 0), orange different, grey absent.</p></div></div><div id="sequenceCoverageTable" class="sequence-coverage-wrap" role="region" aria-label="Sequence coverage table">Sequence coverage appears after alignment.</div></details></section>
+                <section class="build-stats"><details><summary style="cursor:pointer;font-weight:600">AlphaFold chunk alignment groups</summary><p style="font-size:12px;margin-top:10px">Each bar represents a protein subunit. Colours identify groups; grey residues are outside groups. Unaligned residues are shown at 60% opacity. Hover over a residue for details.</p><div id="chunkAlignmentStats" style="margin-top:12px">Build a model to see chunk alignment groups.</div></details></section>
+                <section class="build-stats" aria-labelledby="projectionStatsTitle"><div class="build-stats-heading"><div><h3 id="projectionStatsTitle">Fixing steric clashes and backbone issues</h3><p>Pre-simulation projection, shown separately for each model</p></div></div><div id="projectionStatsRows"><p class="text-xs text-slate-400">Projection statistics appear when a build starts.</p></div></section>
+                <section class="build-stats" aria-labelledby="patternsTitle"><div class="build-stats-heading"><div><h3 id="patternsTitle">Patterns</h3><p>Repeated movements of equivalent proteins detected by pattern variance analysis</p></div></div><div id="buildPatternStats" class="pass-stats" role="status"><p>Pattern analysis has not yet completed.</p></div></section>
+<section class="build-stats" aria-label="Build statistics"><div class="build-stats-heading"><div><h3>Simulation overview</h3><p>Alignment quality and live simulation activity</p><p id="buildCompletionSummary" role="status" hidden></p></div>                        </div><dl class="build-stats-grid"><div class="build-stat"><dt>Active sim. residues</dt><dd id="activeSimulationResidueCount" class="text-sky-400">0</dd><p>Active subunits · excluding reference-locked residues</p></div>
 <div class="build-stat"><dt>TM-score · AF <i class="fa-solid fa-arrow-right" aria-label="to"></i> PDB TM alignment</dt><dd id="tmScoreDisplay" class="text-sky-400">--</dd><p>Higher is better · up to 1</p></div>
 <div class="build-stat"><dt>RMSD · AF <i class="fa-solid fa-arrow-right" aria-label="to"></i> PDB TM alignment</dt><dd id="tmRmsdDisplay" class="text-violet-400">--</dd><p>Alignment deviation · lower is better</p></div>
 <div class="build-stat"><dt>Weighted spring-length error</dt><dd id="physicsEnergyText" class="text-green-400">0.00 a.u.</dd><p>Spring relaxation · lower is better</p></div>
@@ -1886,11 +1894,7 @@ body.light-mode #complexAiQuestion {background:white;border-color:#cbd5e1}
 <div class="build-stat"><dt>JavaScript heap in use</dt><dd id="buildHeapMemory" class="text-sky-400">Unavailable</dd><p>Browser heap estimate; may exclude workers, GPU and native memory</p></div>
 <div class="build-stat"><dt>Estimated heap headroom</dt><dd id="buildHeapHeadroom" class="text-sky-400">Unavailable</dd><p>Heap limit minus used heap; not available system RAM or a guarantee against crashes</p></div>
 </dl><div class="pass-stats"><h4>Simulation passes</h4><table aria-label="Simulation steps and time by model and pass"><thead><tr><th scope="col">Model</th><th scope="col">Pass 1 steps</th><th scope="col">Pass 1 time</th><th scope="col">Pass 2 steps</th><th scope="col">Pass 2 time</th><th scope="col">Final backbone deviations (excluding locked pairs)</th><th scope="col">Final clashes</th></tr></thead><tbody id="buildPassStatsRows"><tr><td colspan="7">Simulation statistics appear when a build starts.</td></tr></tbody></table><p>Time is active simulation running time; pauses and model preparation are excluded. Concurrent groups share each simulation step. Final backbone deviations count links at least 0.005 Å from their target, excluding links between two locked residues. Final clashes include locked pairs and use the residue clash radius.</p><details class="simulation-step-details"><summary>Simulation step details <i class="fa-solid fa-chevron-down" aria-hidden="true"></i></summary><p>Concurrent cores share a worker step. Mobility is the effective value after the displacement limit; spring error is measured before integration. Time is worker group-step elapsed time.</p><button type="button" id="copyBuildStepStats" class="bg-slate-800 hover:bg-slate-700 text-xs px-2.5 py-1 rounded-lg text-slate-300 border border-slate-700">Copy table</button> <span id="copyBuildStepStatsStatus" role="status"></span><div style="overflow:auto;max-height:32rem"><table aria-label="Individual simulation steps"><thead><tr><th>Step</th><th>Draft model</th><th>Group (core)</th><th>Pass</th><th>Simulation step time (ms)</th><th>Clash and backbone projection repeats</th><th>Residue neighbour list rebuilt</th><th>Adaptive mobility</th><th>Spring error</th></tr></thead><tbody id="buildStepStatsRows"><tr><td colspan="9">Simulation steps appear when a build starts.</td></tr></tbody></table></div></details></div></section>
-                <section class="build-stats"><details><summary style="cursor:pointer;font-weight:600">AlphaFold chunk alignment groups</summary><p style="font-size:12px;margin-top:10px">Each bar represents a protein subunit. Colours identify groups; grey residues are outside groups. Unaligned residues are shown at 60% opacity. Hover over a residue for details.</p><div id="chunkAlignmentStats" style="margin-top:12px">Build a model to see chunk alignment groups.</div></details></section>
-                <section class="build-stats" aria-labelledby="sequenceCoverageTitle"><details><summary id="sequenceCoverageTitle" style="cursor:pointer;font-weight:600">Sequence coverage</summary><div class="build-stats-heading" style="margin-top:10px"><div><p>Overlap groups connect PDBs within each conformation when they share at least five aligned residues across proteins. AlphaFold sequence from top to bottom. Best match across chains: blue identical, cyan similar (BLOSUM62 &gt; 0), orange different, grey absent.</p></div></div><div id="sequenceCoverageTable" class="sequence-coverage-wrap" role="region" aria-label="Sequence coverage table">Sequence coverage appears after alignment.</div></details></section>
-                <section class="build-stats" aria-labelledby="patternsTitle"><div class="build-stats-heading"><div><h3 id="patternsTitle">Patterns</h3><p>Repeated movements of equivalent proteins detected by pattern variance analysis</p></div></div><div id="buildPatternStats" class="pass-stats" role="status"><p>Pattern analysis has not yet completed.</p></div></section>
                 <section class="build-stats" aria-labelledby="springCullingTitle"><div class="build-stats-heading"><div><h3 id="springCullingTitle">Spring-culling</h3><p>Extra spring contributions removed before the sources are combined</p></div></div><div id="springCullingSummary" role="status"><p class="text-xs text-slate-400">Culling results appear when the spring network is built.</p></div></section>
-                <section class="build-stats" aria-labelledby="projectionStatsTitle"><div class="build-stats-heading"><div><h3 id="projectionStatsTitle">Fixing steric clashes and backbone issues</h3><p>Pre-simulation projection, shown separately for each model</p></div></div><div id="projectionStatsRows"><p class="text-xs text-slate-400">Projection statistics appear when a build starts.</p></div></section>
                 <details id="physicsGraphPanel" class="bg-slate-950 px-5 py-4 border-b border-slate-800">
                     <summary class="physics-graph-summary font-semibold">Simulation kymograph plot <i class="fa-solid fa-chevron-down" aria-hidden="true"></i></summary>
                     <div class="flex flex-wrap items-center justify-between gap-3 py-4"><div class="flex flex-wrap items-center gap-2"><label for="physicsGraphRange" class="text-xs text-slate-300">Plot</label><select id="physicsGraphRange" class="bg-slate-800 border border-slate-700 text-slate-200 px-3 py-1.5 rounded-lg text-xs"><option value="all">Since simulation started</option><option value="60s">Last 60 seconds</option></select><button id="physicsGraphLogScale" type="button" aria-pressed="false" class="bg-slate-800 hover:bg-slate-700 text-slate-200 px-3 py-1.5 rounded-lg text-xs border border-slate-700">Log scale: False</button><button id="physicsGraphNormalize" type="button" aria-pressed="true" class="bg-slate-800 hover:bg-slate-700 text-slate-200 px-3 py-1.5 rounded-lg text-xs border border-slate-700">Normalised: True</button><button id="physicsGraphDownload" type="button" class="bg-slate-800 hover:bg-slate-700 text-slate-200 px-3 py-1.5 rounded-lg text-xs border border-slate-700 inline-flex items-center gap-1.5"><i class="fa-solid fa-download" aria-hidden="true"></i>Download graph</button></div></div>
@@ -1900,14 +1904,6 @@ body.light-mode #complexAiQuestion {background:white;border-color:#cbd5e1}
                     <p id="physicsGraphStatus" class="mt-2 text-xs text-slate-400" role="status">The graph starts when the simulation begins.</p>
                     <div class="mt-3 grid gap-2 text-xs text-slate-300 sm:grid-cols-2"><p><strong class="text-sky-400">TM-score (Simulation)</strong> is recalculated for each graph sample from equivalent Cα positions in the current simulated model and the reference, in the fixed build coordinate frame. Higher (up to 1) means closer agreement. The TM-score for AF <i class="fa-solid fa-arrow-right" aria-label="to"></i> PDB TM alignment above is the fixed result from the initial chain alignments.</p><p><strong class="text-violet-400">RMSD (Simulation)</strong> is the root-mean-square distance between equivalent Cα atoms in the current simulated model and the reference, in ångströms (Å). Lower means closer. The RMSD for AF <i class="fa-solid fa-arrow-right" aria-label="to"></i> PDB TM alignment above is fixed at the initial alignment result.</p><p><strong class="text-green-400">Weighted spring-length error</strong> is the square root of the mean stiffness-weighted spring potential, in arbitrary units (a.u.). Lower means the active spring network is more relaxed. It is neither an RMSD nor a physical energy.</p><p><strong class="text-amber-400">Average residue speed</strong> is the mean distance each simulated residue moves per second between samples, in Å/s. Lower means the structure is changing more slowly.</p><p><strong style="color:#e879f9">Dynamic max sim residue count</strong> is the adaptive budget for concurrent active residues. It adjusts according to simulation-worker step time. Available in dynamic mode.</p><p><strong style="color:#60a5fa">Simulation step rate</strong> is the number of completed simulation updates per second (steps/s), measured over a rolling two-second window. Higher means faster simulation throughput.</p><p><strong style="color:#c084fc">Adaptive mobility</strong> is the effective mobility used in the latest sampled simulation step, after the displacement limit.</p><p><strong style="color:#f87171">Max residue speed of the core subunit(s)</strong> is the greatest residue speed across all currently active core subunits, measured over completed simulation steps in a short running-time window. Each core has its own stopping criteria.</p><p><strong style="color:#fb923c">Restraint satisfaction</strong> shows the mean agreement between active spring lengths and their target distances. A perfect match is 1.0; the score decreases as springs stretch or compress.</p><p><strong style="color:#f472b6">Overall model confidence</strong> combines distance-evidence support and spring satisfaction from the available restraints. Higher is better; it is a heuristic, not a calibrated probability.</p><p><strong style="color:#2dd4bf">Membrane placement confidence</strong> reports evidence supporting the inferred hydrophobic belt. It is unavailable when no membrane is detected.</p><p class="sm:col-span-2">Memory lines are browser estimates in MiB. Page memory includes workers where the browser supports measurement. Heap use and heap headroom can exclude workers, GPU and native memory; heap headroom is not available system RAM. Unsupported readings are omitted.</p><p id="physicsGraphScaleExplanation" class="sm:col-span-2 text-slate-400">If normalised, each line is divided by its own maximum in the displayed time window, so 1.0 is that line’s current window maximum. The three validation scores are sampled intermittently and hold their last values between updates. Vertical lines mark group starts and changes to build controls.</p></div>
                 </details>
-                <section id="chainMergingSection" class="build-stats" aria-labelledby="chainMergingTitle">
-                    <div class="build-stats-heading"><div><h3 id="chainMergingTitle">Chain-merging</h3><p>Reference fragments positioned along each full AlphaFold sequence</p></div><button id="chainMergingDownload" type="button" disabled class="bg-slate-800 hover:bg-slate-700 text-slate-200 px-3 py-1.5 rounded-lg text-xs border border-slate-700"><i class="fa-solid fa-download mr-1" aria-hidden="true"></i>Download chain-merging data</button></div>
-                    <details><summary style="cursor:pointer;font-weight:600">Chain-merging summary</summary><div id="chainMergingSummary" class="chain-merging-summary"><p>Reference structures may split one protein into separate chains or fragments. The app joins compatible fragments that align to the same AlphaFold protein so they can be modelled as one chain, while preserving the reference arrangement.</p><p>Build a model to see merged chains.</p></div></details>
-                    <details id="chainMerging3DPanel" style="margin:12px 0"><summary style="cursor:pointer;font-weight:600">Chain-merging 3D view</summary><p class="chain-merging-key" style="margin-top:10px">Drag to rotate; right-drag to pan; scroll to zoom. Solid lines connect each reference chain's endpoints; dashed lines connect consecutive reference fragments along the model sequence.</p><div id="chainMerging3DVisibility" role="group" aria-label="Protein visibility in 3D view" style="display:flex;flex-wrap:wrap;gap:8px 16px;margin:10px 0;color:#cbd5e1;font-size:12px"></div><canvas id="chainMerging3DCanvas" aria-label="Interactive 3D view of reference chain endpoints and merged connections" style="display:block;width:100%;height:600px;background:#0f172a;border:1px solid #334155;border-radius:6px;touch-action:none"></canvas><p id="chainMerging3DStatus" class="chain-merging-caption" role="status">Build a model to see reference chains.</p></details>
-                    <p class="chain-merging-key">Click a row to select its chain in the 3D viewer; Shift-click to select multiple. Fragments on the same coloured row share one AlphaFold copy. Dashed lines connect merged fragments; grey fragments are not merged. Missing sections within a chain are shown at half opacity. Positions use AlphaFold sequence numbering.</p>
-                    <div id="chainMergingDiagrams"><p class="chain-merging-empty">Build a model to see reference fragments aligned to each AlphaFold sequence.</p></div>
-                </section>
-
             <!-- Per-model morph influence controls -->
             
 
@@ -1944,6 +1940,16 @@ body.light-mode #complexAiQuestion {background:white;border-color:#cbd5e1}
         </div>
 
         <div id="stagedModelComparisons" class="hidden space-y-4"></div>
+                <details id="performanceDiagnostics" class="bg-slate-950 px-5 py-3 border-b border-slate-800 text-xs text-slate-400">
+                    <summary class="cursor-pointer">Performance diagnostics</summary>
+                    <div class="flex flex-wrap gap-2 mt-3">
+                        <button id="recordPerformanceBtn" type="button" class="px-3 py-2 rounded bg-slate-800 text-white">Record performance (60 seconds)</button>
+                        <button id="downloadPerformanceBtn" type="button" disabled class="px-3 py-2 rounded bg-slate-800 text-white disabled:opacity-50">Download performance report</button>
+                    </div>
+                    <p id="performanceRecordingStatus" role="status" class="mt-2">Start before reproducing a stall. The report stays on your computer.</p>
+                    <pre id="performanceRecordingSummary" class="mt-2 whitespace-pre-wrap"></pre>
+                    <details class="mt-2"><summary class="cursor-pointer">Report data</summary><textarea id="performanceReportData" aria-label="Performance report JSON" readonly class="w-full h-36 bg-slate-900 mt-2 text-xs"></textarea></details>
+                </details>
         <!-- Section 7: View Simulation in Mol* Viewer -->
         <div class="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-xl flex flex-col gap-4">
             <div class="flex flex-wrap items-center justify-start gap-3">
@@ -2160,7 +2166,7 @@ body.light-mode #complexAiQuestion {background:white;border-color:#cbd5e1}
     <script defer src="how-confidence.js?v=4"></script>
     <script defer src="how-gap-visuals.js?v=49"></script>
     <script defer src="how-it-works.js?v=38"></script>
-    <script defer src="app-pages.js?v=20261208-startup-errors"></script>
+    <script defer src="app-pages.js?v=20261211-diagnostics-bottom"></script>
     <div id="simulationLoadingPopup" class="hidden" role="status" aria-live="polite"><div><i class="fa-solid fa-circle-notch fa-spin mr-2" aria-hidden="true"></i>Loading...</div></div>
 </body>
 </html>

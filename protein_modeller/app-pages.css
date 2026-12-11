@@ -24,7 +24,7 @@ body:not(.light-mode) .app-page-shadow::after { box-shadow:0 8px 28px #0009; }
 .app-page > * + * { margin-top:1rem; }
 .app-page-content:has(.app-page[data-page="3"]:not([hidden])) { padding-top:1rem; }
 .app-page[hidden] { display:none; }
-.app-page[data-page="2"] #buildProcessBox, .app-page[data-page="5"] #physicsControlsToggle { display:none; }
+.app-page[data-page="5"] #buildProcessBox, .app-page[data-page="5"] #physicsControlsToggle { display:none; }
 .app-physics-viewer { position:relative; z-index:0; flex:0 0 0; min-width:0; min-height:0; overflow:hidden; border-radius:1rem; opacity:0; pointer-events:none; transition:opacity .25s ease; }
 .physics-page .app-shell { flex-basis:42%; }
 .physics-page .app-physics-viewer { flex-basis:58%; opacity:1; pointer-events:auto; }
@@ -790,3 +790,63 @@ body.light-mode .how-draft-note { background:#e7f7f7; border-color:#7dc5c8; colo
 body.light-mode .how-draft-note { background:#fff; border-color:#cbd5e1; color:#334155; }
 .how-multi-confidence-note { margin:.75rem 0 0; color:#cbd5e1; font-size:.8rem; line-height:1.6; }
 body.light-mode .how-multi-confidence-note { color:#334155; }
+
+/* Build process: consistent cards and disclosures for build diagnostics. */
+.app-page[data-page="5"] #physicsControlsPanel { display:grid; gap:14px; }
+.app-page[data-page="5"] #physicsControlsPanel.hidden { display:none; }
+.app-page[data-page="5"] :is(.build-timeline, .build-stats, #physicsGraphPanel, #performanceDiagnostics),
+.app-page[data-page="5"] #physicsControlsPanel > .bg-slate-900.border {
+    min-width:0; padding:22px 24px; border:1px solid #293e52; border-radius:14px;
+    background:#0d2030; box-shadow:0 8px 24px rgba(0,0,0,.12);
+}
+.app-page[data-page="5"] .build-stats-heading { align-items:flex-start; margin-bottom:18px; }
+.app-page[data-page="5"] :is(.build-stats-heading h3, .pass-stats h4, .physics-graph-summary) { color:#f1f7fb; font-size:15px; font-weight:700; }
+.app-page[data-page="5"] :is(.build-stats-heading p, .build-timeline p, .chain-merging-key, .pass-stats p) { color:#a8becd; line-height:1.6; }
+.app-page[data-page="5"] .build-timeline .build-stats-heading > span { padding:5px 10px; border:1px solid #345065; border-radius:999px; background:#142c3e; color:#adc1cf; white-space:nowrap; }
+.app-page[data-page="5"] .build-timeline ol { gap:5px; }
+.app-page[data-page="5"] .build-timeline li { align-items:center; padding:10px 12px; border:1px solid #203a4c; border-radius:8px; background:#102838; color:#c5d5df; }
+.app-page[data-page="5"] .build-timeline li span:last-child { color:#a8c3d3; }
+.app-page[data-page="5"] .build-timeline li.build-timeline-running { border-color:#287b98; background:#10354a; }
+.app-page[data-page="5"] .build-timeline li.build-timeline-running span:last-child { color:#7dd3fc; }
+.app-page[data-page="5"] :is(#chainMergingSection > details, .build-stats > details, #physicsGraphPanel, #performanceDiagnostics) > summary {
+    display:flex; align-items:center; justify-content:space-between; gap:12px; cursor:pointer;
+    list-style:none; color:#e9f2f8; font-size:14px; font-weight:650;
+}
+.app-page[data-page="5"] :is(#chainMergingSection > details, .build-stats > details, #performanceDiagnostics) > summary {
+    padding:12px 14px; border:1px solid #304a5d; border-radius:9px; background:#142b3b;
+}
+.app-page[data-page="5"] :is(#chainMergingSection > details, .build-stats > details, #physicsGraphPanel, #performanceDiagnostics) > summary::-webkit-details-marker { display:none; }
+.app-page[data-page="5"] :is(#chainMergingSection > details, .build-stats > details, #performanceDiagnostics) > summary::after { content:'›'; color:#8db9cd; font-size:22px; line-height:1; transform:rotate(90deg); transition:transform .15s ease; }
+.app-page[data-page="5"] :is(#chainMergingSection > details, .build-stats > details, #performanceDiagnostics)[open] > summary::after { transform:rotate(-90deg); }
+.app-page[data-page="5"] :is(#chainMergingSection > details, .build-stats > details, #physicsGraphPanel, #performanceDiagnostics) > summary:hover { color:#fff; background-color:#1b3a4d; }
+.app-page[data-page="5"] summary:focus-visible { outline:2px solid #38bdf8; outline-offset:3px; }
+.app-page[data-page="5"] #chainMergingSection > details { margin:8px 0 !important; }
+.app-page[data-page="5"] #chainMergingSection > .chain-merging-key { margin-top:16px; }
+.app-page[data-page="5"] #projectionStatsRows > div { padding:16px; border:1px solid #294356; border-radius:10px; background:#102838; }
+.app-page[data-page="5"] .pass-stats table { border-collapse:separate; border-spacing:0; }
+.app-page[data-page="5"] .pass-stats th { background:#163143; color:#bcd1dd; }
+.app-page[data-page="5"] .pass-stats :is(th, td) { padding:11px 12px; border-bottom:1px solid #304859; }
+.app-page[data-page="5"] .pass-stats tbody tr:nth-child(odd) { background:#112a3a; }
+.app-page[data-page="5"] .simulation-step-details { margin-top:14px; }
+.app-page[data-page="5"] #physicsGraphPanel > summary { padding:2px 0; }
+.app-page[data-page="5"] #performanceDiagnostics { margin-top:14px; }
+body.light-mode .app-page[data-page="5"] :is(.build-timeline, .build-stats, #physicsGraphPanel, #performanceDiagnostics),
+body.light-mode .app-page[data-page="5"] #physicsControlsPanel > .bg-slate-900.border { background:#fff; border-color:#cbdde6; box-shadow:0 8px 24px rgba(15,45,65,.06); }
+body.light-mode .app-page[data-page="5"] :is(.build-stats-heading h3, .pass-stats h4, .physics-graph-summary) { color:#173447; }
+body.light-mode .app-page[data-page="5"] :is(.build-stats-heading p, .build-timeline p, .chain-merging-key, .pass-stats p) { color:#506b7b; }
+body.light-mode .app-page[data-page="5"] :is(.build-timeline li, .build-timeline .build-stats-heading > span, #projectionStatsRows > div, .pass-stats tbody tr:nth-child(odd)) { background:#f2f8fa; border-color:#d8e7ed; color:#365568; }
+body.light-mode .app-page[data-page="5"] .build-timeline li span:last-child { color:#486a7c; }
+body.light-mode .app-page[data-page="5"] :is(#chainMergingSection > details, .build-stats > details, #performanceDiagnostics) > summary { background:#f1f7fa; border-color:#cfdee6; color:#1b3e52; }
+body.light-mode .app-page[data-page="5"] :is(#chainMergingSection > details, .build-stats > details, #physicsGraphPanel, #performanceDiagnostics) > summary:hover { background:#e3f0f5; color:#12364a; }
+body.light-mode .app-page[data-page="5"] .pass-stats th { background:#e9f3f7; color:#365568; }
+body.light-mode .app-page[data-page="5"] .pass-stats :is(th, td) { border-color:#d5e4eb; }
+@media (max-width:640px) {
+    .app-page[data-page="5"] :is(.build-timeline, .build-stats, #physicsGraphPanel, #performanceDiagnostics) { padding:16px; }
+    .app-page[data-page="5"] .build-timeline li { align-items:flex-start; flex-wrap:wrap; gap:4px 12px; }
+}
+@media (prefers-reduced-motion:reduce) { .app-page[data-page="5"] summary::after { transition:none !important; } }
+.app-page[data-page="5"] :is(#chainMergingSection > details, .build-stats > details) > summary::after {
+    content:'\f078'; font-family:'Font Awesome 6 Free'; font-weight:900; font-size:12px;
+    transform:none;
+}
+.app-page[data-page="5"] :is(#chainMergingSection > details, .build-stats > details)[open] > summary::after { transform:rotate(180deg); }

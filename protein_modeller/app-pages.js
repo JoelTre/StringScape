@@ -14,7 +14,7 @@
     });
     const menuItems = [
         [1, 'Home', 'fa-house'], [3, '3D viewer', 'fa-cube'], [4, 'Mol* viewer', 'fa-dna'], [12, 'Model overview', 'fa-file-lines'], [11, 'Model editor', 'fa-pen-to-square'], [13, 'How this app works', 'fa-route'],
-        [2, 'Build process', 'fa-list-check'], [5, 'Build stats', 'fa-chart-bar'],
+        [5, 'Build process', 'fa-chart-bar'],
         [6, 'Compare variables', 'fa-chart-line'], [7, 'AI usage', 'fa-robot'],
         [8, 'Save and download', 'fa-floppy-disk'], [9, 'Validation report', 'fa-clipboard-check'],
         [10, 'About this app', 'fa-circle-info']
@@ -30,10 +30,9 @@
     const comparison = document.getElementById('physicsVariableComparison');
     const report = document.getElementById('validationReport');
     pages[0].append(setup);
-    pages[1].append(process, details, document.getElementById('stagedModelComparisons'));
     pages[2].append(physics);
     pages[3].append(molstar);
-    pages[4].append(statsButton, stats);
+    pages[4].append(statsButton, stats, process, details, document.getElementById('stagedModelComparisons'), document.getElementById('performanceDiagnostics'));
     const overview=document.createElement('article'); overview.className='model-overview';
     overview.innerHTML=`<div class="model-overview-heading"><div id="overviewImageSection" hidden><img id="overviewImage" alt="Auto-fitted view of the model before simulation"></div><h1 id="modelOverviewTitle">Model overview</h1></div><div class="model-overview-actions"><button type="button" id="overviewDownloadText" class="model-download-button"><i class="fa-solid fa-download" aria-hidden="true"></i> Text</button><button type="button" id="overviewDownloadHtml" class="model-download-button"><i class="fa-solid fa-download" aria-hidden="true"></i> HTML</button></div><div id="overviewBody"><section class="overview-detail overview-status"><h2><i class="fa-solid fa-circle-info" aria-hidden="true"></i> Build status</h2><div id="overviewStatus"></div></section><section class="overview-detail overview-inputs"><h2><i class="fa-solid fa-sliders" aria-hidden="true"></i> Inputs</h2><div id="overviewInputs"></div></section><section class="overview-detail overview-references"><h2><i class="fa-solid fa-layer-group" aria-hidden="true"></i> Reference structures and draft models</h2><div id="overviewReferences"></div></section><section class="overview-detail overview-composition"><h2><i class="fa-solid fa-cubes" aria-hidden="true"></i> Model composition</h2><div id="overviewComposition"></div></section><section class="overview-detail"><h2><i class="fa-solid fa-dna" aria-hidden="true"></i> DNA and RNA</h2><div id="overviewNucleic"></div></section><section class="overview-detail"><h2><i class="fa-solid fa-circle-nodes" aria-hidden="true"></i> Symmetry and extensions</h2><div id="overviewSymmetry"></div></section><section class="overview-detail"><h2><i class="fa-solid fa-film" aria-hidden="true"></i> Animations</h2><div id="overviewAnimations"></div></section><section class="overview-detail"><h2><i class="fa-solid fa-link" aria-hidden="true"></i> Model chains</h2><div id="overviewChains"></div></section><section class="overview-detail overview-binding"><details id="overviewBindingDisclosure"><summary class="overview-binding-disclosure-heading"><h2><i class="fa-solid fa-handshake" aria-hidden="true"></i> Binding sites</h2><i class="fa-solid fa-chevron-down overview-binding-disclosure-chevron" aria-hidden="true"></i></summary><div id="overviewBindingSummary" class="overview-binding-summary"></div><p class="overview-note">Protein–protein patches use representative residue positions within 8 Å and contain at least three residues. Interfaces involving nucleic acids or ligands use non-hydrogen atom distances within 4.5 Å. Water and procedurally generated membrane lipids are excluded. Missing atomic coordinates can hide contacts. Residue or atom origins indicate reference or target-model support. These contacts are model-derived and do not establish binding experimentally.</p><div id="overviewBindingSites"></div></details></section><section id="overviewAiSection" hidden><h2>AI overview</h2><div id="overviewAi"></div></section><section class="overview-detail"><h2><i class="fa-solid fa-circle-info" aria-hidden="true"></i> UniProt info</h2><div id="overviewUniProt"></div></section></div>`;
     pages[11].append(overview);
@@ -239,8 +238,8 @@
     for(const id of ['referenceSearchInput','pdbInput1','pdbInput2'])document.getElementById(id).addEventListener('input',()=>{if(!pages[11].hidden)refreshOverview();});
     window.DeveloperLog?.mount();
     const mobileSheet=window.createMobilePhysicsSheet({main,layer,burger,viewer:viewerBox,content,heading:document.querySelector('#aboutProteinComplex > h2'),chatInput:document.getElementById('complexAiQuestion')});
-    const pageSlugs = {2:'build-process', 3:'3d-viewer', 4:'molstar-viewer', 5:'build-stats', 6:'compare-variables', 7:'ai-usage', 8:'save-and-download', 9:'validation-report', 10:'about', 11:'model-editor', 12:'model-overview', 13:'how-it-works'};
-    const pageFromUrl = () => Number(Object.keys(pageSlugs).find(number => `#${pageSlugs[number]}` === location.hash)) || 1;
+    const pageSlugs = {3:'3d-viewer', 4:'molstar-viewer', 5:'build-process', 6:'compare-variables', 7:'ai-usage', 8:'save-and-download', 9:'validation-report', 10:'about', 11:'model-editor', 12:'model-overview', 13:'how-it-works'};
+    const pageFromUrl = () => location.hash === '#build-stats' ? 5 : Number(Object.keys(pageSlugs).find(number => `#${pageSlugs[number]}` === location.hash)) || 1;
     let current = 1, overviewScrollTop = 0;
     document.getElementById('viewerModelOverview').addEventListener('click', () => navigate(12));
     const buttons = menuItems.map(([number, label, icon]) => {
@@ -263,6 +262,7 @@
         burger.setAttribute('aria-label', open ? 'Close page menu' : 'Open page menu');
     }
     function navigate(number, updateUrl = true) {
+        if (number === 2) number = 5;
         if (!Number.isInteger(number) || number < 1 || number > pages.length) return;
         if (updateUrl && number !== current) {
             const url = new URL(location.href);
@@ -283,7 +283,7 @@
         if (number === 12) refreshOverview();
         mobileSheet.setPage(number);
         setMenu(false); content.scrollTop = number === 12 ? overviewScrollTop : 0; scheduleScrollFadeUpdate();
-        if (number === 2 && details.classList.contains('hidden')) document.getElementById('viewDetailsBtn').click();
+        if (number === 5 && details.classList.contains('hidden')) document.getElementById('viewDetailsBtn').click();
         if (number === 5 && stats.classList.contains('hidden')) statsButton.click();
         if (number === 6) comparison.open = true;
         if (number === 9) report.open = true;

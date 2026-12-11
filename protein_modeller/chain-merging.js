@@ -45,7 +45,7 @@
                 previous=current;
             }
             protein.groups.push({chainId:result.c1,modelId:result.c2,reference,merged:fragments.length>1,backboneJoins,
-                approximate:!!result.mergeAssignmentApproximate,solver:result.mergeSolver||{method:'unknown',optimality:'unknown'},fragments:fragments.map(f=>{
+                approximate:!!result.mergeAssignmentApproximate,groupCost:result.mergeGroupCost??null,groupTransitions:(result.mergeGroupTransitions||[]).map(transition=>({...transition,scoredAnchors:describeAnchors(transition.scoredAnchors,referenceChains)})),solver:result.mergeSolver||{method:'unknown',optimality:'unknown'},fragments:fragments.map(f=>{
                     const atoms=referenceChains[f.chainId]||[];
                     const valid=atoms.filter(atom=>[atom.x,atom.y,atom.z].every(Number.isFinite));
                     const point=atom=>atom?{x:atom.x,y:atom.y,z:atom.z}:null;
@@ -67,8 +67,8 @@
             if(!merged.modelIds.includes(protein.modelId))merged.modelIds.push(protein.modelId);
             merged.groups.push(...protein.groups);
         }
-        return {format:'StringScape chain-merging',version:2,coordinates:'targetPosition is 1-based AlphaFold sequence position; referenceIndex is 0-based within the reference chain; points and distances are in angstroms',
-            policy:{maximumFragments:5,maximumOverlapResidues:3,objective:'Maximise joins, then minimise summed shortest eligible aligned-segment anchor distance',distanceUnits:'angstrom'},
+        return {format:'StringScape chain-merging',version:3,coordinates:'targetPosition is 1-based AlphaFold sequence position; referenceIndex is 0-based within the reference chain; points and distances are in angstroms',
+            policy:{maximumFragments:5,maximumOverlapResidues:3,objective:'Maximise joins, then minimise summed actual merged-sequence transition distances',distanceUnits:'angstrom',searchDomain:'Paths in the eligible candidate graph; every actual transition must fit the AlphaFold contour',diagnostics:'groupTransitions and groupCost are the optimised merged-sequence transitions; selectedJoins and possibleJoins retain pairwise candidate scores'},
             proteins:[...proteins.values()].map(protein=>({...protein,name:annotations.get(protein.accession)?.name||'Protein',hasMerges:protein.groups.some(g=>g.merged)}))
                 .sort((a,b)=>Number(b.hasMerges)-Number(a.hasMerges)||a.name.localeCompare(b.name)||String(a.accession||a.modelId).localeCompare(String(b.accession||b.modelId)))};
     }
@@ -213,7 +213,7 @@
             const unaligned=protein.groups.flatMap(g=>g.fragments.filter(f=>f.targetStart===null).map(f=>f.chainId));
             if(unaligned.length)card.append(element('p','chain-merging-caption',`No aligned sequence positions: ${unaligned.join(', ')}.`));
             if(!fragmentCount)card.append(element('p','chain-merging-caption','No reference fragments align to this AlphaFold chain.'));
-            if(protein.groups.some(g=>g.approximate))card.append(element('p','chain-merging-caption','The five-fragment limit required a bounded assignment; the global optimum is not guaranteed.'));
+            if(protein.groups.some(g=>g.approximate))card.append(element('p','chain-merging-caption','This component used a bounded whole-group search; the global optimum is not guaranteed.'));
             host.append(card);
         }
     }

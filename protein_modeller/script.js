@@ -11827,46 +11827,105 @@
                 }
                 return dp[n].paths;
             });
+            // Score the same target-index ownership and residue transitions used to
+            // construct the merged chain. A group's score is not additive by edge.
+            const groupCache=new Map();
+            const evaluateGroup=members=>{
+                const key=members.join(',');if(groupCache.has(key))return groupCache.get(key);
+                if(!members.length)return {members:[],joins:[],cost:0,transitions:[]};
+                if(members.length>5){groupCache.set(key,null);return null;}
+                const joins=[];
+                for(let i=1;i<members.length;i++){
+                    const edge=edges[members[i-1]].find(e=>e.to===members[i]);
+                    if(!edge){groupCache.set(key,null);return null;}joins.push(edge);
+                }
+                const target=new Map(),seen=new Set();
+                for(const index of members){
+                    const result=candidates[index].result;
+                    for(const pair of result.alignedPairs){
+                        if(pair.idx1==null||pair.idx2==null||target.has(pair.idx2))continue;
+                        const atom=result.atoms1[pair.idx1];if(!atom)continue;
+                        target.set(pair.idx2,{index,idx1:pair.idx1,idx2:pair.idx2,atom});seen.add(index);
+                    }
+                }
+                if(seen.size!==members.length){groupCache.set(key,null);return null;}
+                const model=candidates[members[0]].result.atoms2,contour=[0];
+                for(let i=1;i<model.length;i++)contour[i]=contour[i-1]+dist3d(model[i-1],model[i]);
+                let previous=null,cost=0;const transitions=[];
+                for(const point of [...target.values()].sort((a,b)=>a.idx2-b.idx2)){
+                    if(previous&&point.index!==previous.index){
+                        const distance=dist3d(previous.atom,point.atom),available=contour[point.idx2]-contour[previous.idx2];
+                        if(!Number.isFinite(distance)||!Number.isFinite(available)||distance>available+1e-6){groupCache.set(key,null);return null;}
+                        cost+=distance;transitions.push({from:candidates[previous.index].result.c1,to:candidates[point.index].result.c1,distance,available,
+                            gapResidues:Math.max(0,point.idx2-previous.idx2-1),scoredAnchors:[{chainId:candidates[previous.index].result.c1,referenceIndex:previous.idx1,targetPosition:previous.idx2+1},{chainId:candidates[point.index].result.c1,referenceIndex:point.idx1,targetPosition:point.idx2+1}]});
+                    }
+                    previous=point;
+                }
+                const result={members:members.slice(),joins,cost,transitions};groupCache.set(key,result);return result;
+            };
             const visited=new Set(),selected=[];
             onProgress({stage:'merge-assignment',completed:0,total:candidates.length});
             for(let root=0;root<candidates.length;root++) {
                 if(visited.has(root))continue;
                 const component=[],pending=[root];visited.add(root);
                 while(pending.length){const i=pending.pop();component.push(i);for(const j of neighbours[i])if(!visited.has(j)){visited.add(j);pending.push(j);}}
-                if(component.length<2){candidates[root].result.mergeSolver={method:'isolated',optimality:'proven',componentSize:1};onProgress({stage:'merge-assignment',completed:visited.size,total:candidates.length});continue;}
-                const cover=scalableCover(component);
-                if(cover.every(path=>path.members.length<=5)||component.length>12){
-                    const approximate=cover.some(path=>path.members.length>5);
-                    for(const i of component)candidates[i].result.mergeSolver={method:approximate?'path-splitting':'min-cost maximum flow',optimality:approximate?'not guaranteed':'proven',componentSize:component.length};
-                    if(approximate)for(const i of component)candidates[i].result.mergeAssignmentApproximate=true;
-                    selected.push(...splitCover(cover));
-                    onProgress({stage:'merge-assignment',completed:visited.size,total:candidates.length});
-                    continue;
+                if(component.length===1){candidates[root].result.mergeSolver={method:'isolated',optimality:'proven',componentSize:1};onProgress({stage:'merge-assignment',completed:visited.size,total:candidates.length});continue;}
+                let paths,optimality,method;
+                if(component.length<=12){
+                    // Enumerate all candidate paths of up to five fragments. Invalid
+                    // prefixes may become valid when another fragment fills a gap.
+                    const local=new Map(component.map((v,i)=>[v,i])),pathsByMember=component.map(()=>[]);
+                    const enumerate=(members,mask)=>{
+                        if(members.length>1){const group=evaluateGroup(members);if(group){const path={...group,mask};for(const i of members)pathsByMember[local.get(i)].push(path);}}
+                        if(members.length===5)return;
+                        for(const edge of edges[members.at(-1)]){const bit=1n<<BigInt(local.get(edge.to));if(!(mask&bit))enumerate([...members,edge.to],mask|bit);}
+                    };
+                    for(const i of component)enumerate([i],1n<<BigInt(local.get(i)));
+                    const memo=new Map();
+                    const solve=mask=>{
+                        if(!mask)return {joins:0,cost:0,paths:[]};if(memo.has(mask))return memo.get(mask);
+                        let i=0;while(!(mask&(1n<<BigInt(i))))i++;
+                        let best=solve(mask&~(1n<<BigInt(i)));
+                        for(const path of pathsByMember[i])if((path.mask&mask)===path.mask){
+                            const tail=solve(mask&~path.mask),joins=tail.joins+path.members.length-1,cost=tail.cost+path.cost;
+                            if(joins>best.joins||joins===best.joins&&cost<best.cost-1e-9)best={joins,cost,paths:[path,...tail.paths]};
+                        }memo.set(mask,best);return best;
+                    };
+                    paths=solve((1n<<BigInt(component.length))-1n).paths;method='whole-group exact search';optimality='proven within candidate graph';
+                }else{
+                    // Start with the fast matching cover, splitting infeasible groups.
+                    // Deterministic bounded suffix exchanges improve join count first,
+                    // then actual transition distance; no global proof is claimed.
+                    const initial=splitCover(scalableCover(component)),used=new Set(),groups=[];
+                    for(const path of initial){
+                        let current=[];
+                        for(const index of path.members){
+                            const next=evaluateGroup([...current,index]);
+                            if(!next&&current.length){groups.push(evaluateGroup(current));current=[index];}else current.push(index);
+                            used.add(index);
+                        }
+                        if(current.length)groups.push(evaluateGroup(current));
+                    }
+                    for(const index of component)if(!used.has(index))groups.push(evaluateGroup([index]));
+                    let attempts=0,changed=true;const maxAttempts=40000;
+                    while(changed&&attempts<maxAttempts){
+                        changed=false;
+                        search:for(let i=0;i<groups.length;i++)for(let j=i+1;j<groups.length;j++){
+                            const a=groups[i],b=groups[j],oldJoins=a.members.length+b.members.length-2,oldCost=a.cost+b.cost;
+                            for(let x=0;x<=a.members.length;x++)for(let y=0;y<=b.members.length;y++){
+                                if(++attempts>maxAttempts)break search;
+                                const first=[...a.members.slice(0,x),...b.members.slice(y)],second=[...b.members.slice(0,y),...a.members.slice(x)];
+                                if(first.length>5||second.length>5)continue;
+                                const one=evaluateGroup(first),two=evaluateGroup(second);if(!one||!two)continue;
+                                const newJoins=Math.max(0,first.length-1)+Math.max(0,second.length-1),newCost=one.cost+two.cost;
+                                if(newJoins>oldJoins||newJoins===oldJoins&&newCost<oldCost-1e-8){groups.splice(j,1);groups.splice(i,1);if(first.length)groups.push(one);if(second.length)groups.push(two);changed=true;break search;}
+                            }
+                        }
+                    }
+                    paths=groups.filter(group=>group.members.length>1);method='bounded whole-group suffix exchange';optimality='not guaranteed';
                 }
-                for(const i of component)candidates[i].result.mergeSolver={method:'bounded exact search',optimality:'proven',componentSize:component.length};
-                const local=new Map(component.map((v,i)=>[v,i])),pathsByMember=component.map(()=>[]);
-                const enumerate=(members,joins,cost,mask)=>{
-                    if(members.length>1){const path={members:members.slice(),joins:joins.slice(),cost,mask};for(const i of members)pathsByMember[local.get(i)].push(path);}
-                    if(members.length===5)return;
-                    for(const edge of edges[members[members.length-1]]){
-                        const bit=1n<<BigInt(local.get(edge.to));
-                        if(!(mask&bit))enumerate([...members,edge.to],[...joins,edge],cost+edge.distance,mask|bit);
-                    }
-                };
-                for(const i of component)enumerate([i],[],0,1n<<BigInt(local.get(i)));
-                const memo=new Map();
-                const solve=mask=>{
-                    if(!mask)return {joins:0,cost:0,paths:[]};
-                    if(memo.has(mask))return memo.get(mask);
-                    let i=0;while(!(mask&(1n<<BigInt(i))))i++;
-                    let best=solve(mask&~(1n<<BigInt(i)));
-                    for(const path of pathsByMember[i])if((path.mask&mask)===path.mask){
-                        const tail=solve(mask&~path.mask),joins=tail.joins+path.members.length-1,cost=tail.cost+path.cost;
-                        if(joins>best.joins||joins===best.joins&&cost<best.cost-1e-9)best={joins,cost,paths:[path,...tail.paths]};
-                    }
-                    memo.set(mask,best);return best;
-                };
-                selected.push(...solve((1n<<BigInt(component.length))-1n).paths);
+                for(const i of component){candidates[i].result.mergeSolver={method,optimality,componentSize:component.length};candidates[i].result.mergeAssignmentApproximate=optimality==='not guaranteed';}
+                selected.push(...paths);
                 onProgress({stage:'merge-assignment',completed:visited.size,total:candidates.length});
             }
             if(!candidates.length)onProgress({stage:'merge-assignment',completed:0,total:0});
@@ -11891,7 +11950,7 @@
                 while(next<base.atoms2.length)union.push({idx1:null,idx2:next++});
                 const mapped=union.filter(p=>p.idx1!==null&&p.idx2!==null),denominator=Math.min(atoms1.length,base.atoms2.length);
                 const merged={...base,c1:fragments.map(r=>r.c1).join(':'),sourceChains:fragments.map(r=>r.c1),atoms1,seq1,
-                    alignedPairs:union,mergeFragments:fragments.flatMap(r=>r.mergeFragments),mergeCandidates:fragments.flatMap(r=>r.mergeCandidates||[]),mergeConnections:path.joins.map((e,i)=>({...e,from:fragments[i].c1,to:fragments[i+1].c1})),
+                    alignedPairs:union,mergeGroupTransitions:path.transitions,mergeGroupCost:path.cost,mergeFragments:fragments.flatMap(r=>r.mergeFragments),mergeCandidates:fragments.flatMap(r=>r.mergeCandidates||[]),mergeConnections:path.joins.map((e,i)=>({...e,from:fragments[i].c1,to:fragments[i+1].c1})),
                     map1To2:new Map(mapped.map(p=>[p.idx1,p.idx2])),map2To1:new Map(mapped.map(p=>[p.idx2,p.idx1])),
                     align1:union.map(p=>p.idx1===null?'-':seq1[p.idx1]).join(''),align2:union.map(p=>p.idx2===null?'-':seq2[p.idx2]).join(''),
                     identity:100*mapped.filter(p=>seq1[p.idx1]===seq2[p.idx2]).length/denominator,
@@ -12618,7 +12677,7 @@
                 `;
                 if(res.mergeCandidates?.length)tr.title=[
                     res.sourceChains?`Merged fragments: ${res.sourceChains.join(' → ')}`:'Possible fragment connections',
-                    ...(res.mergeAssignmentApproximate?['Five-fragment limit: bounded assignment; global optimum is not guaranteed.']:[]),
+                    ...(res.mergeAssignmentApproximate?['Bounded whole-group search; global optimum is not guaranteed.']:[]),
                     ...res.mergeCandidates.map(edge=>`${edge.from} → ${edge.to}: ${edge.distance.toFixed(1)} Å separation / ${edge.available.toFixed(1)} Å backbone; ${edge.gapResidues} intervening residues${edge.overlap?`; ${edge.overlap} overlapping residues`:''}${res.mergeConnections?.some(chosen=>chosen.from===edge.from&&chosen.to===edge.to)?' (selected)':''}`)
                 ].join('\n');
                 tr.dataset.alignmentIndex = String(idx);
