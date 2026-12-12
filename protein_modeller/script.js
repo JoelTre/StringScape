@@ -2595,7 +2595,7 @@
             promoteRecentSpecies();
         }
         function selectUploadedStringSpecies(){
-            if(selectedModellingSpecies())return;
+            if(selectedModellingSpecies() || speciesSearch.value === 'Other')return;
             const taxa=[stringSequenceFile(),stringAliasesFile()].filter(Boolean).map(file=>file.name.match(/^(\d+)\.protein\./)?.[1]);
             if(!taxa.length||taxa.some(taxon=>!taxon||taxon!==taxa[0]))return;
             const taxon=taxa[0],names=stringSpeciesCatalog[taxon]||[recentSpecies.find(item=>item.taxon===taxon)?.name||`Taxon ${taxon}`];
@@ -2608,7 +2608,7 @@
         function referenceSearchTaxon() {
             const selected = selectedModellingSpecies();
             const fileTaxon = stringFileTaxon();
-            return selected ? (fileTaxon ? null : selected.taxon) : fileTaxon;
+            return selected ? (stringSequenceFile() || stringAliasesFile() ? null : selected.taxon) : (document.getElementById('stringSpeciesSearch')?.value === 'Other' ? null : fileTaxon);
         }
         function filterReferenceSearchBySpecies(query, taxon) {
             if (!taxon) return query;
@@ -2623,7 +2623,9 @@
             const selected = selectedModellingSpecies();
             const taxon = stringFileTaxon();
             const guidance = document.getElementById('referenceSpeciesGuidance');
-            if (selected) {
+            if (document.getElementById('stringSpeciesSearch')?.value === 'Other') {
+                guidance.textContent = 'The app will search for reference structures from any species and use the uploaded STRING files to find proteins from your chosen species.';
+            } else if (selected) {
                 guidance.textContent = '';
             } else if (taxon) {
                 const name = stringSpeciesCatalog[taxon]?.[0] || `taxon ${taxon}`;
@@ -3264,7 +3266,7 @@
             }
             self.onmessage=async({data})=>{
                 try{
-                    const {sequencesFile,aliasesFile,queries,taxon,matrix,alphabet,gapOpen,gapExtend}=data;
+                    const {sequencesFile,aliasesFile,queries,taxon,targetTaxon,matrix,alphabet,gapOpen,gapExtend}=data;
                     const groups=new Map(),alignmentCache=new Map();
                     const cachedAlignment=(sequence,candidate,metrics=false)=>{
                         const key=JSON.stringify([sequence,candidate.id,metrics]);
@@ -3279,7 +3281,7 @@
                         const group=groups.get(key);group.queries.push(query);group.sequences.add(query.sequence);
                         [...ids,...query.identifiers||[]].forEach(id=>group.ids.add(normal(id.replace(/^(\w+_\d+)\.\d+$/,'$1'))));
                         (query.genes||[]).forEach(gene=>group.genes.add(normal(gene)));
-                        if((query.taxa||[]).map(String).includes(String(taxon)))(query.loci||[]).forEach(locus=>group.loci.add(normal(locus)));
+                        if(targetTaxon && (query.taxa||[]).map(String).includes(String(targetTaxon)))(query.loci||[]).forEach(locus=>group.loci.add(normal(locus)));
                         for(const name of query.names||[]){group.names.push(words(name));
                             for(const symbol of name.match(/\b(?:[A-Z][a-z]{1,8}[A-Z][A-Za-z0-9]*|[a-z]{2,8}[A-Z][A-Za-z0-9]*)\b/g)||[])group.genes.add(normal(symbol));
                         }
@@ -3301,7 +3303,7 @@
                         if(!line.trim()||line.startsWith('#'))continue;
                         const [protein,raw,source]=line.split('\t');if(protein==='string_protein_id')continue;
                         if(!protein||!raw||!source)throw new Error('Aliases must have tab-separated string_protein_id, alias and source columns.');
-                        if(!protein.startsWith(taxon+'.'))throw new Error(`Alias identifier ${protein} does not match taxon ${taxon}.`);
+                        if(!protein.toUpperCase().startsWith(taxon.toUpperCase()+'.'))throw new Error(`Alias identifier ${protein} does not match STRING organism ID ${taxon}.`);
                         aliasRows++;
                         const sources=source.trim().split(/[\s;,]+/),value=normal(raw.replace(/^(\w+_\d+)\.\d+$/,'$1'));
                         if(sources.some(s=>/^(?:UniProt_AC|UniProt_ID|RefSeq(?:_short)?|RefSeq_xref_UniProtKB_Swiss_Prot|UniProt_DR_RefSeq)$/.test(s))){
@@ -3350,8 +3352,8 @@
                     self.postMessage({progress:'Reading the target proteome and preparing sequence-search fallbacks…'});
                     for await(const raw of lines(sequencesFile)){
                         const line=raw.trim();if(!line)continue;
-                        if(line.startsWith('>')||/^\d+\.\S+$/.test(line)){accept();id=line.replace(/^>/,'').split(/\s+/)[0];fragments=[];
-                            if(!id.startsWith(taxon+'.'))throw new Error(`FASTA identifier ${id} does not match taxon ${taxon}.`);
+                        if(line.startsWith('>')||/^(?:\d+|STRG[A-Z0-9]+)\.\S+$/i.test(line)){accept();id=line.replace(/^>/,'').split(/\s+/)[0];fragments=[];
+                            if(!id.toUpperCase().startsWith(taxon.toUpperCase()+'.'))throw new Error(`FASTA identifier ${id} does not match STRING organism ID ${taxon}.`);
                         }else{if(!id)throw new Error('FASTA sequence found before a STRING protein identifier.');fragments.push(line.replace(/\s/g,''));}
                     }
                     accept();if(!count)throw new Error('The FASTA file contains no proteins.');
@@ -3498,8 +3500,8 @@
         function selectStringFiles(input,files=input.files){
             let invalid=false,aliasesChanged=false;
             for(const file of files){
-                if(/^\d+\.protein\.sequences\.v[\d.]+\.fa(?:\.gz)?$/i.test(file.name))selectedStringFiles.sequence=file;
-                else if(/^\d+\.protein\.aliases\.v[\d.]+\.txt(?:\.gz)?$/i.test(file.name)){
+                if(/^(?:\d+|STRG[A-Z0-9]+)\.protein\.sequences\.v[\d.]+\.fa(?:\.gz)?$/i.test(file.name))selectedStringFiles.sequence=file;
+                else if(/^(?:\d+|STRG[A-Z0-9]+)\.protein\.aliases\.v[\d.]+\.txt(?:\.gz)?$/i.test(file.name)){
                     aliasesChanged=selectedStringFiles.aliases!==file;selectedStringFiles.aliases=file;
                 }else invalid=true;
             }
@@ -3845,7 +3847,7 @@
                         const entry=await stringProteinMetadata(alias.accession,signal);
                         if(![entry.primaryAccession,...entry.secondaryAccessions||[]].includes(alias.accession))throw new Error('Response does not identify the requested accession');
                         if(entry.sequence.value.toUpperCase().replace(/\*$/,'')!==match.sequence)throw new Error('Sequence differs from the uploaded STRING protein');
-                        if(!await stringTargetTaxonCompatible(entry.organism?.taxonId,taxon,signal))throw new Error('Organism does not match the uploaded STRING proteome');
+                        if(taxon && !await stringTargetTaxonCompatible(entry.organism?.taxonId,taxon,signal))throw new Error('Organism does not match the selected target species');
                         return {accession:entry.primaryAccession,reviewed:entry.entryType==='UniProtKB reviewed (Swiss-Prot)',source:alias.source,preferred:Boolean(alias.preferred),from:alias.accession};
                     }catch(error){if(signal.aborted)throw error;notes.push(`${alias.accession}: ${error.message}`);return null;}
                 });
@@ -3853,7 +3855,7 @@
                 const candidates=[...current.values()],reviewed=candidates.filter(candidate=>candidate.reviewed);
                 const manual=candidates.find(candidate=>candidate.accession===match.manualAccession);
                 const selected=manual||(candidates.length===1?candidates[0]:reviewed.length===1?reviewed[0]:null);
-                return [protein,selected?{...selected,validAccessions:candidates,note:`Current UniProt accession verified against the STRING sequence and taxonomy${selected.from!==selected.accession?`; ${selected.from} resolves to ${selected.accession}`:''}${manual?'; user-reviewed primary selection':candidates.length>1?'; selected the uniquely reviewed entry':''}.`,rejectedAliases:notes}
+                return [protein,selected?{...selected,validAccessions:candidates,note:`Current UniProt accession verified against the STRING sequence${taxon?' and selected taxonomy':' (taxonomy not verified; select a species)'}${selected.from!==selected.accession?`; ${selected.from} resolves to ${selected.accession}`:''}${manual?'; user-reviewed primary selection':candidates.length>1?'; selected the uniquely reviewed entry':''}.`,rejectedAliases:notes}
                     :{accession:null,validAccessions:candidates,note:candidates.length?'Multiple current UniProt entries remain equally eligible. Review the aliases.':aliases.length?'No UniProt alias passed current-entry, sequence and taxonomy verification.':'No eligible UniProt accession in the STRING aliases.',rejectedAliases:notes}];
             }));
             if(signal.aborted)throw new DOMException('Matching cancelled','AbortError');
@@ -3985,12 +3987,13 @@
             alphaFoldInput.classList.remove('string-id-glow');
             updateBuildButtonState();
             try {
-                const fa=fasta?.name.match(/^(\d+)\.protein\.sequences\.v([\d.]+)\.fa(?:\.gz)?$/i);
-                const al=aliases?.name.match(/^(\d+)\.protein\.aliases\.v([\d.]+)\.txt(?:\.gz)?$/i);
+                const fa=fasta?.name.match(/^(\d+|STRG[A-Z0-9]+)\.protein\.sequences\.v([\d.]+)\.fa(?:\.gz)?$/i);
+                const al=aliases?.name.match(/^(\d+|STRG[A-Z0-9]+)\.protein\.aliases\.v([\d.]+)\.txt(?:\.gz)?$/i);
                 if(!fa || !al)throw new Error('Choose both STRING files: [taxon].protein.sequences.v[version].fa and [taxon].protein.aliases.v[version].txt (optionally compressed as .gz).');
                 const selectedSpecies = selectedModellingSpecies();
-                if(selectedSpecies && selectedSpecies.taxon !== fa[1])throw new Error(`Upload STRING files for ${selectedSpecies.name} (taxon ${selectedSpecies.taxon}), or clear the species selection to use the uploaded files species.`);
-                if(fa[1]!==al[1] || fa[2]!==al[2])throw new Error('The two STRING files must have the same taxon ID and version.');
+                if(selectedSpecies && /^\d+$/.test(fa[1]) && selectedSpecies.taxon !== fa[1])throw new Error(`Upload STRING files for ${selectedSpecies.name} (taxon ${selectedSpecies.taxon}), or clear the species selection to use the uploaded files species.`);
+                if(fa[1].toUpperCase()!==al[1].toUpperCase() || fa[2]!==al[2])throw new Error('The two STRING files must have the same organism ID and version.');
+                const targetTaxon=/^\d+$/.test(fa[1])?fa[1]:selectedSpecies?.taxon||null;
                 const entries=modelInputEntries(referenceInput,'reference');
                 if(!entries.length)throw new Error('Enter a reference PDB ID first.');
                 const files=await Promise.all(entries.map(entry=>loadModelInput(entry,false,controller.signal)));
@@ -4027,7 +4030,7 @@
                             }else if(data.error)reject(new Error(data.error));else resolve(data);
                         };
                         worker.onerror=event=>reject(new Error(event.message || 'Sequence matching worker failed.'));
-                        worker.postMessage({sequencesFile:fasta,aliasesFile:aliases,queries:pending,taxon:fa[1],matrix:BLOSUM62_VALUES,alphabet:BLOSUM62_ALPHABET,gapOpen:alignmentGapOpen,gapExtend:alignmentGapExtend});
+                        worker.postMessage({sequencesFile:fasta,aliasesFile:aliases,queries:pending,taxon:fa[1],targetTaxon,matrix:BLOSUM62_VALUES,alphabet:BLOSUM62_ALPHABET,gapOpen:alignmentGapOpen,gapExtend:alignmentGapExtend});
                     }):{matches:[],count:cachedCount,queryGroups:0};
                 } finally {worker?.terminate();stringMatchJob=null;}
                 for(const match of response.matches){
@@ -4038,9 +4041,9 @@
                 response.matches.sort((a,b)=>queries.findIndex(query=>query.chain===a.chain)-queries.findIndex(query=>query.chain===b.chain));
                 if(!inputsUnchanged())throw new Error('Inputs changed; press Build protein complex again.');
                 appendReferenceSearchStep(status,'Validating current UniProt aliases against target sequences and taxonomy…');
-                await validateStringAccessions(response.matches,fa[1],controller.signal);
+                await validateStringAccessions(response.matches,targetTaxon,controller.signal);
                 // Compare species for each reference chain, not once for the whole build.
-                const targetSpecies=await stringSpeciesTaxon(fa[1],controller.signal);
+                const targetSpecies=await stringSpeciesTaxon(targetTaxon,controller.signal);
                 for(const match of response.matches){
                     const query=queries.find(item=>item.chain===match.chain);
                     const taxa=query?.taxa||[];
@@ -4048,7 +4051,7 @@
                     match.referenceSameSpecies=Boolean(targetSpecies && species.length && species.every(id=>id===targetSpecies));
                 }
                 if(!inputsUnchanged()||controller.signal.aborted)throw new Error('Inputs changed; press Build protein complex again.');
-                stringMatchReview={reference:currentStringReferenceKey(),fasta,aliases,taxon:fa[1],gapOpen:alignmentGapOpen,gapExtend:alignmentGapExtend,response};
+                stringMatchReview={reference:currentStringReferenceKey(),fasta,aliases,taxon:targetTaxon,gapOpen:alignmentGapOpen,gapExtend:alignmentGapExtend,response};
                 if(publishStringMatches(response))void loadModelPair(document.getElementById('pdbInput1').value.trim(),document.getElementById('pdbInput2').value.trim().toUpperCase());
             }catch(error){if(!controller.signal.aborted){appendReferenceSearchStep(status,error.message);syncStringMatchStatusVisibility();}}
             finally{if(stringMetadataController===controller)stringMetadataController=null;stringMatchingLoading=false;updateBuildButtonState();const reviewStatus=document.getElementById('stringReviewStatus');if(reviewStatus)reviewStatus.textContent=document.getElementById('stringMatchStatus').textContent;}
@@ -20009,6 +20012,11 @@
                 }
                 speciesMenu.append(section);
             }
+            {
+                const item=document.createElement('button');item.type='button';item.className='species-menu-option';item.setAttribute('role','option');item.textContent='Other';
+                item.addEventListener('click',()=>{speciesSearch.value='Other';speciesSearch.dispatchEvent(new Event('input',{bubbles:true}));closeSpeciesMenu();speciesSearch.focus();});
+                speciesMenu.append(item);
+            }
             speciesMenu.hidden=!speciesMenu.children.length;speciesSearch.setAttribute('aria-expanded',String(!speciesMenu.hidden));
         }
         speciesSearch.addEventListener('focus',()=>{if(!speciesChoices.has(speciesSearch.value))renderSpeciesMenu();});
@@ -20055,9 +20063,10 @@
             cancelStringMatching();
             updateReferenceSpeciesGuidance();
             const species = speciesChoices.get(speciesSearch.value);
+            const other = speciesSearch.value === 'Other';
             rememberSpecies(species);
             const model=Boolean(species && featuredSpeciesTaxa.includes(species.taxon));
-            const taxon=species?.taxon || null;
+            const taxon=species?.taxon || (other ? 'other' : null);
             if(taxon!==currentSpeciesTaxon){
                 currentSpeciesTaxon=taxon;modelFilesController?.abort();modelFilesController=null;
                 selectedStringFiles.sequence=null;selectedStringFiles.aliases=null;
@@ -20069,12 +20078,14 @@
                 if(model){modelFilesController=new AbortController();void fetchModelSpeciesFiles(species,modelFilesController);}
             }
             document.getElementById('stringSpeciesDownload').hidden=!species||model;
-            document.getElementById('referenceSpeciesGuidance').hidden=!species||model;
+            document.getElementById('referenceSpeciesGuidance').hidden=(!species&&!other)||model;
             document.getElementById('stringUploadGuidance').hidden=!species||model;
-            document.querySelector('.string-file-picker').hidden=!species||model;
-            document.getElementById('stringMatchingGuidance').hidden=!species;
+            document.getElementById('stringIdentifierGuidance').hidden=!species||model;
+            document.getElementById('stringOtherGuidance').hidden=!other;
+            document.querySelector('.string-file-picker').hidden=(!species&&!other)||model;
+            document.getElementById('stringMatchingGuidance').hidden=!species&&!other;
             updateReferenceSpeciesGuidance();
-            if(!species)renderSpeciesMenu();
+            if(!species&&!other)renderSpeciesMenu();
             const link = document.getElementById('stringSpeciesDownload');
             link.setAttribute('aria-disabled', String(!species));
             if(species)link.removeAttribute('tabindex');

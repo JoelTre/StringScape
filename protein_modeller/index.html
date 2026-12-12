@@ -1303,6 +1303,8 @@ body.light-mode #complexAiQuestion {background:white;border-color:#cbd5e1}
                 <button id="stringSpeciesChevron" class="species-picker-chevron" type="button" aria-label="Show species options" tabindex="-1"><i class="fa-solid fa-chevron-down" aria-hidden="true"></i></button><div id="stringSpeciesMenu" role="listbox" class="species-menu" hidden></div></div><datalist id="stringSpeciesOptions"></datalist>
                 <p id="referenceSpeciesGuidance" hidden class="text-s">By default, this app will use reference PDB structures from any species. If you select a species, the app will only search for reference structures from that species, unless you also upload STRING files below (and then it will use the best available reference structures from any species, but only use the proteins from your selected species).</p>
                 <p id="stringUploadGuidance" hidden class="text-s">By default, this app will use the AlphaFold models of the proteins from the reference PDB species, unless you upload STRING files below (and then it will use AlphaFold models of the proteins from <span id="selectedStringSpeciesName">your selected species</span>). Click on the download page button below and download these two files: <span id="stringSequenceFilename" class="text-teal-400">[taxon ID].protein.sequences.v[version number].fa</span> and <span id="stringAliasesFilename" class="text-teal-400">[taxon ID].protein.aliases.v[version number].txt</span>. Upload them below.</p>
+                <p class="text-s" id="stringIdentifierGuidance" hidden>Files whose organism ID starts with STRG are also accepted. Make sure they belong to the selected species; the app cannot verify that association from the filename.</p>
+                <p id="stringOtherGuidance" hidden class="text-s">Upload STRING sequences and aliases files for your species. Use the original filenames: [organism ID].protein.sequences.v[version].fa and [organism ID].protein.aliases.v[version].txt (optionally compressed as .gz). Both files must have the same numeric or STRG organism ID and version. Select a named species to verify UniProt taxonomy when using a STRG ID.</p>
                 <a id="stringSpeciesDownload" hidden role="link" aria-disabled="true" tabindex="-1" target="_blank" rel="noopener noreferrer" class="model-download-button">Go to species download page <i class="fa-solid fa-arrow-up-right-from-square ml-1" aria-hidden="true"></i></a>
                 <label class="string-file-picker" hidden><input id="stringFiles" type="file" accept=".fa,.txt,.gz" multiple>
                     <span class="string-file-button model-download-button">Choose sequences and aliases files (.fa, .txt, .gz)</span><span class="string-file-name">No files selected</span>
@@ -2189,7 +2191,7 @@ body.light-mode #complexAiQuestion {background:white;border-color:#cbd5e1}
     <script defer src="gpu-preparation.js?v=20261208-pair-probe"></script>
     <script defer src="molecule-types.js?v=1"></script>
     <script defer src="pdbe-simulation.js?v=2"></script>
-    <script defer id="appScript" src="script.js?v=20261210-viewer-page-visibility"></script>
+    <script defer id="appScript" src="script.js?v=20261212-string-organism-ids"></script>
     <script defer src="benchmark/metrics.js?v=uniprot-benchmark"></script>
     <script defer src="benchmark/bridge.js?v=20261116-chunk-test"></script>
     <script defer src="session-pack.js?v=20261116-load-fix"></script>
