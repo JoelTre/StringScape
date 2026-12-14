@@ -13,11 +13,11 @@
         return page;
     });
     const menuItems = [
-        [1, 'Home', 'fa-house'], [3, '3D viewer', 'fa-cube'], [4, 'Mol* viewer', 'fa-dna'], [12, 'Model overview', 'fa-file-lines'], [11, 'Model editor', 'fa-pen-to-square'], [13, 'How this app works', 'fa-route'],
-        [5, 'Build process', 'fa-chart-bar'],
+        [1, 'Home', 'fa-house'], [3, '3D viewer', 'fa-cube'], [4, 'Mol* viewer', 'fa-dna'], [12, 'Model overview', 'fa-file-lines'],
+        [5, 'Build process', 'fa-chart-bar'], [9, 'Validation report', 'fa-clipboard-check'],
         [6, 'Compare variables', 'fa-chart-line'], [7, 'AI usage', 'fa-robot'],
-        [8, 'Save and download', 'fa-floppy-disk'], [9, 'Validation report', 'fa-clipboard-check'],
-        [10, 'About this app', 'fa-circle-info']
+        [11, 'Model editor', 'fa-pen-to-square'], [8, 'Save and download', 'fa-floppy-disk'],
+        [13, 'How this app works', 'fa-route'], [10, 'About this app', 'fa-circle-info']
     ];
     const ai = document.getElementById('modellerAiOpen').closest('section');
     const session = document.getElementById('sessionPanel');

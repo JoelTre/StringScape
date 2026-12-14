@@ -68,8 +68,9 @@
     }
 
     async function findTemplate({sequence, targetAccession, exactSearch, search, referenceAccessions = [],
-        getSequence, align, isSuitable, getModel, signal, onProgress = () => {}, onTiming = () => {}}) {
+        getSequence, align, isSuitable, getModel, signal, allowBelowThreshold = false, onProgress = () => {}, onTiming = () => {}}) {
         const warnings = [], attempted = new Set();
+        let belowThreshold = null;
         const timed=async (label,metadata,fn)=>{const started=performance.now();let status='Done';try{return await fn();}catch(error){status=signal?.aborted?'Cancelled':'Failed';throw error;}finally{onTiming(label,performance.now()-started,{...metadata,status});}};
         const aborted = () => { if (signal?.aborted) throw signal.reason || new DOMException('Aborted', 'AbortError'); };
         const check = async (accession, source, exactOnly = false) => {
@@ -84,11 +85,18 @@
                 if (exactOnly && sequence !== candidateSequence) return null;
                 attempted.add(accession);
                 const alignment = align(sequence, candidateSequence);
-                if (!isSuitable(alignment, sequence, candidateSequence)) return null;
+                const suitable = isSuitable(alignment, sequence, candidateSequence);
+                if (!suitable && !allowBelowThreshold) return null;
                 const model = await getModel(accession, signal);
                 aborted();
-                return model ? {accession, source, sequence:candidateSequence, alignment, model,
-                    identical:sequence === candidateSequence} : null;
+                if (!model) return null;
+                const candidate = {accession, source, sequence:candidateSequence, alignment, model,
+                    identical:sequence === candidateSequence};
+                if (!suitable) {
+                    if (!belowThreshold || alignment.identity > belowThreshold.alignment.identity) belowThreshold = candidate;
+                    return null;
+                }
+                return candidate;
                 });
             } catch (error) {
                 aborted();
@@ -127,7 +135,7 @@
             const template = await check(accession, 'reference structure');
             if (template) return {template, warnings};
         }
-        return {template:null, warnings};
+        return {template:belowThreshold, warnings};
     }
     const api = {findTemplate, searchUniProtBlast, searchExactUniProt, crc64};
     if (typeof module !== 'undefined' && module.exports) module.exports = api;

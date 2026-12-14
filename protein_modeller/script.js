@@ -4232,16 +4232,13 @@
             const output=await runModellingWorker({id:modellingCalculationVersion,chainCandidates:candidates,
                 sequenceFallbackChains:Object.keys(referenceChains),mergeAcrossReferenceSources:false,
                 chains1:snapshot(referenceChains),chains2:snapshot(targetChains),
-                threshold,collectRejectedAlignments:true,editedMatches:[],
+                threshold:0,editedMatches:[],
                 settings:{mode:alignmentMode,gapOpen:alignmentGapOpen,gapExtend:alignmentGapExtend}});
             if(signal?.aborted)throw signal.reason || new DOMException('Build cancelled','AbortError');
             const best=output.results.filter(result=>result.isEquivalent&&!result.referenceOnly&&result.c2===targetKey)
                 .sort((a,b)=>b.identity-a.identity || b.score-a.score)[0];
             if(!best){
-                const error=new Error('Template did not meet the sequence alignment threshold');
-                const rejected=(output.rejectedAlignments||[]).filter(item=>item.c2===targetKey).sort((a,b)=>b.identity-a.identity || b.score-a.score)[0];
-                if(rejected)error.templateAlignment={...rejected,threshold,accession:template.accession};
-                throw error;
+                throw new Error('No usable template alignment was found');
             }
             const draft=await prepareCpuDraftCoordinates([best],source,targetChains,{initializeSequences:true});
             if(signal?.aborted)throw signal.reason || new DOMException('Build cancelled','AbortError');
@@ -4271,6 +4268,8 @@
             atoms.forEach((atom,i)=>{for(const sourceAtom of atom.sourceAtoms||[])sourceAtom.bFactor=plddt[i];});
             result.pdbId=target.pdbId;
             result.displayName=target.displayName || target.pdbId;
+            result.pseudoWarnings=[...(target.pseudoWarnings||[])];
+            if(best.identity<threshold)result.pseudoWarnings.push(`Template ${template.accession} for ${result.displayName} has ${best.identity.toFixed(1)}% sequence identity, below the ${threshold}% threshold; the template was used but the model may be inaccurate`);
             result.pseudoAlphaFold={templateAccession:template.accession,mapping:positions,alignment:`Template ${best.align1}\nTarget   ${best.align2}`,
                 identity:best.identity,source:template.source};
             result.sequenceOnly=false;result.sequenceFallback=false;result.alphaFoldCoordinates=true;
@@ -4332,7 +4331,7 @@
                 },
                 getSequence:readUniProtCandidate,
                 align:(a,b)=>alignProteinSequences(a,b),
-                isSuitable:alignment=>alignment.identity>=threshold,
+                isSuitable:alignment=>alignment.identity>=threshold,allowBelowThreshold:true,
                 getModel:async (id,requestSignal)=>{
                     const response=await fetch(`https://alphafold.ebi.ac.uk/api/prediction/${encodeURIComponent(id)}`,{signal:requestSignal});
                     if(response.status===404)return null;
@@ -19568,12 +19567,13 @@
                 lines.push('loop_','_stringscape_membrane_vertex.id','_stringscape_membrane_vertex.membrane_id','_stringscape_membrane_vertex.leaflet',
                     '_stringscape_membrane_vertex.row','_stringscape_membrane_vertex.column',
                     '_stringscape_membrane_vertex.Cartn_x','_stringscape_membrane_vertex.Cartn_y','_stringscape_membrane_vertex.Cartn_z');
-                // Export in the same centred coordinates as simulationAtomCoordinates.
+                // Keep membrane vertices in the same coordinate frame as the atoms.
                 const plates=geometries.flatMap(geometry=>[-1,1].map(side=>membranePlateMeshData(geometry,side,18,undefined,true,true)));
                 let vertexId=1;
                 for(let plate=0;plate<plates.length;plate++)for(let i=0;i<plates[plate].positions.length;i+=3){
                     const row=Math.floor(i/3/19),column=i/3%19,p=plates[plate].positions;
-                    lines.push(`${vertexId++} ${Math.floor(plate/2)+1} ${plate%2+1} ${row} ${column} ${p[i].toFixed(3)} ${p[i+1].toFixed(3)} ${p[i+2].toFixed(3)}`);
+                    const x=p[i]+(referenceFrame?physicsCenterOffset.cx:0),y=p[i+1]+(referenceFrame?physicsCenterOffset.cy:0),z=p[i+2]+(referenceFrame?physicsCenterOffset.cz:0);
+                    lines.push(`${vertexId++} ${Math.floor(plate/2)+1} ${plate%2+1} ${row} ${column} ${x.toFixed(3)} ${y.toFixed(3)} ${z.toFixed(3)}`);
                 }
                 lines.push('#','loop_','_stringscape_membrane_triangle.id','_stringscape_membrane_triangle.membrane_id','_stringscape_membrane_triangle.leaflet',
                     '_stringscape_membrane_triangle.vertex_id_1','_stringscape_membrane_triangle.vertex_id_2','_stringscape_membrane_triangle.vertex_id_3');
@@ -19672,7 +19672,7 @@
             if(!nodes.length){showError('No simulation structure available to download. Please load a structure first.');return;}
             await prepareExportConfidence();
             if(nodes!==physicsNodes||generation!==modelBuildGeneration){showError('The model changed while preparing the download. Please try again.');return;}
-            const cifContent = generateSimulationMmCifString(undefined, selectionOnly, visibleOnly);
+            const cifContent = generateSimulationMmCifString(undefined, selectionOnly, visibleOnly, true);
             if (!cifContent) {
                 showError('No simulation structure available to download. Please load a structure first.');
                 return;
