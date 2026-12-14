@@ -150,10 +150,12 @@ function mergeDraftModels(assembly,drafts,weights,allowed=null,unionOnly=false,i
         const atoms=columns.map((items,index)=>{
             const exemplar=items.reduce((a,b)=>(weights[b.draft]??1)>(weights[a.draft]??1)?b:a).atom;
             const point={x:weighted(items,item=>item.atom.x),y:weighted(items,item=>item.atom.y),z:weighted(items,item=>item.atom.z)};
+            const evidence=Math.max(...items.map(item=>item.atom.alignmentEvidence??0));
+            const scores=items.filter(item=>item.atom.alignmentEvidence===evidence&&Number.isFinite(item.atom.alignmentScore)).map(item=>item.atom.alignmentScore);
             const atom={...exemplar,...point,chainId:group.key,groupKey:group.key,resSeq:index+1,
                 afResSeq:exemplar.afResSeq??exemplar.resSeq,fileIndex:exemplar.afFileIndex??exemplar.fileIndex,
                 sourcePdbId:exemplar.afSourcePdbId??exemplar.sourcePdbId,sourceAtoms:(exemplar.sourceAtoms||[]).map(source=>({...source,x:source.x+point.x-exemplar.x,y:source.y+point.y-exemplar.y,z:source.z+point.z-exemplar.z})),
-                alignmentEvidence:Math.max(...items.map(item=>item.atom.alignmentEvidence??0)),
+                alignmentEvidence:evidence,alignmentScore:scores.length?Math.max(...scores):null,
                 draftOrigins:items.map(item=>({draft:item.draft,resSeq:item.atom.resSeq,node:item.atom.draftNodeIndex})),mergedNodeIndex:nodeInfo.length};
             items.forEach(item=>nodeMaps[item.draft].set(item.atom.draftNodeIndex,atom.mergedNodeIndex));
             nodeInfo.push({chain:group.key,atom});return atom;
@@ -295,7 +297,7 @@ function updateStagedColourControls(state,id){
     if(id==='aligned'){
         if(!state.normalColorMenuNodes)state.normalColorMenuNodes=[...document.getElementById('physicsColorMenu').childNodes];
         select.replaceChildren();
-        for(const [value,label] of [['reference','Draft model ID'],['chain','Chains'],['protein','Protein ID'],['equivalent','Equivalent chains'],['aligned','Aligned residues'],['distance','Distance difference']])select.add(new Option(label,value));
+        for(const [value,label] of [['reference','Draft model ID'],['chain','Chains'],['protein','Protein ID'],['equivalent','Equivalent chains'],['aligned','Alignment'],['distance','Distance difference']])select.add(new Option(label,value));
         select.value=state.alignedMode;physicsColorMode=state.alignedMode;syncPhysicsColorMenu();
     }else{
         if(state.normalColorMenuNodes){document.getElementById('physicsColorMenu').replaceChildren(...state.normalColorMenuNodes);state.normalColorMenuNodes=null;}
@@ -356,6 +358,12 @@ function draftAlignmentEvidence(node){
     if(refCode&&targetCode&&reference?.entityType!=='nucleotide'&&target?.entityType!=='nucleotide'&&isSimilarAA(refCode,targetCode))return 2;
     return 1;
 }
+function draftAlignmentScore(node){
+    if(!node.usedInAlignment)return null;
+    const reference=node.idx1!=null?node.res.atoms1[node.idx1]:null,target=node.idx2!=null?node.res.atoms2[node.idx2]:null;
+    const a=reference?.singleChar?.toUpperCase(),b=target?.singleChar?.toUpperCase();
+    return a&&b&&a!==b&&reference?.entityType!=='nucleotide'&&target?.entityType!=='nucleotide'?getBLOSUM62Score(a,b):null;
+}
 async function captureStagedDraft(state){
     const entries=simulationAtomEntries(),coordinates=simulationAtomCoordinates(entries,false),fullAtoms=physicsNodes.map(()=>[]);
     entries.forEach((entry,index)=>fullAtoms[entry.nodeIndex].push({...entry.source,...coordinates[index]}));
@@ -381,7 +389,7 @@ async function captureStagedDraft(state){
             }
             chainIdentities[chain]={ids:[...ids],names:[...names]};
         }
-        chains[chain].push({...original,x:node.x,y:node.y,z:node.z,sourceAtoms:fullAtoms[index],draftNodeIndex:index,alignmentEvidence:draftAlignmentEvidence(node),
+        chains[chain].push({...original,x:node.x,y:node.y,z:node.z,sourceAtoms:fullAtoms[index],draftNodeIndex:index,alignmentEvidence:draftAlignmentEvidence(node),alignmentScore:draftAlignmentScore(node),
             afResSeq:original.resSeq,afFileIndex:original.fileIndex,afSourcePdbId:original.sourcePdbId});
     });
     const viewState={groupSimulation,occlusion:Float32Array.from(physicsOcclusionFactors),residueSpeeds:residueSpeedState.speeds.slice(),residueSpeedScale:residueSpeedState.scale,nodes:physicsNodes,alignments:alignmentResults,blocks:morphMatrixBlocks,springs:physicsSprings,positions:physicsPositions,offset:{...physicsCenterOffset},

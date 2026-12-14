@@ -151,6 +151,7 @@ homologyViewerMode:{get:()=>homologyViewerMode,set:v=>{homologyViewerMode=v;}},
 originPDBVisible:{get:()=>originPDBVisible,set:v=>{originPDBVisible=v;}},
 originReferenceVisibility:{get:()=>originReferenceVisibility,set:v=>{originReferenceVisibility=v;}},
 originAFVisible:{get:()=>originAFVisible,set:v=>{originAFVisible=v;}},
+originSequenceVisible:{get:()=>originSequenceVisible,set:v=>{originSequenceVisible=v;}},
 physicsDifferenceMode:{get:()=>physicsDifferenceMode,set:v=>{physicsDifferenceMode=v;}},
 patternExtensionUnits:{get:()=>patternExtensionUnits,set:v=>{patternExtensionUnits=v;}},
 detectedExtensionPatterns:{get:()=>detectedExtensionPatterns,set:v=>{detectedExtensionPatterns=v;}},
@@ -369,6 +370,7 @@ async function restoreSession(session){
     if(springDisplay){physicsScene.remove(springDisplay);springDisplay.dispose?.();springDisplay.geometry.dispose();springDisplay.material.dispose();springDisplay=null;}
     globalThis.ChainMergingReport?.clear();
     automaticTargetSource=null; buildTargetSource=null; // Older sessions have no target provenance.
+    originSequenceVisible=true; // Older sessions have no sequence-only visibility setting.
     validationState.compactResidueData=null;validationState.omittedPaeFileIndices=[];
     for(const [key,binding] of Object.entries(sessionBindings))if(Object.hasOwn(state,key))binding.set(state[key]);
     if(!Object.hasOwn(state,'aiSimulationStarted'))aiSimulationUnknownGeneration=modelBuildGeneration;
@@ -403,7 +405,7 @@ async function restoreSession(session){
     drawIndividualMatrices();drawDifferenceMatrix();drawMorphMatrix();
     if(inferredMembrane)renderMembraneGeometry(inferredMembrane);renderSecondMembrane(performance.now());
     if(multiReferenceBuild?.view&&!stagedLiveView())selectStagedModel(multiReferenceBuild.view);
-    setLightMode(!!session.lightMode);renderReferenceSearchResults();renderAboutProteinComplex();renderChainMappingReport();renderReferenceComparison();if(stringMatchReview?.response)renderStringMatchResults(stringMatchReview.response.matches);
+    setLightMode(!!session.lightMode);updateOriginFilterBtnsUI();renderReferenceSearchResults();renderAboutProteinComplex();renderChainMappingReport();renderReferenceComparison();if(stringMatchReview?.response)renderStringMatchResults(stringMatchReview.response.matches);
     if(session.timeline&&globalThis.BuildTimeline){Object.assign(BuildTimeline.state,decodeSessionGraph(session.timeline,session.binaryFiles));BuildTimeline.render();}
     physicsRunning=validationState.omittedPaeFileIndices?.length?false:state.physicsRunning;physicsMeshesDirty=true;matrixDataVersion++;for(const cache of Object.values(offscreenCaches)){cache.dirty=true;cache.overviewKey=null;cache.viewportKey=null;}updateBuildButtonState();
     if(!document.getElementById('detailsPanels').classList.contains('hidden'))await ensureDetailMolstarStructures();

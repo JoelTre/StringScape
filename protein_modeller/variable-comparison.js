@@ -4,12 +4,12 @@
     const add=(names,type,level,unit='')=>names.split(' ').forEach(name=>metadata[name]={id:name,type,level,unit});
     add('chain chain-random protein-id uniform','categorical','chain');
     add('element side-chains','categorical','atom');
-    add('origin aligned membrane charge secondary binding-sites binding-site-type running-simulation ted-domains','categorical','residue');
+    add('origin aligned membrane charge secondary binding-sites binding-site-type running-simulation ted-domains reference-modified','categorical','residue');
     add('residue-index','continuous','residue','zero-based');
     add('hydrophobicity','continuous','residue','Kyte–Doolittle');
     add('plddt','continuous','residue','0–100');
     add('local-confidence placement-2 placement-5','continuous','residue','0–1');
-    add('accessible-surface-area','continuous','residue','Å²');
+    add('accessible-surface-area','continuous','residue','0–1; unitless residue exposure score');
     add('steric-clashes','continuous','residue');
     add('pattern-variance','continuous','chain','Å');
     add('rotational-symmetry equivalent-protein-shape keyframe-difference difference af-difference','continuous','residue','Å');

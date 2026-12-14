@@ -48,5 +48,30 @@
         return {iterations,reason,wallMs:performance.now()-start,initial,current,changed:iterations>0,
             maxDisplacementAngstrom:nodes.reduce((m,n,i)=>Math.max(m,Math.hypot(n.x-original[i].x,n.y-original[i].y,n.z-original[i].z)),0)};
     }
-    const api={optimize};if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.ProjectionRelaxation=api;
+    // Resolve incompatible fixed C-alpha anchors, spreading corrections into
+    // neighbouring residues only when a correction makes their bond invalid.
+    function releaseBackboneConflicts(nodes,targetAt){
+        const valid=i=>i>=0&&i+1<nodes.length&&nodes[i].blockIdx===nodes[i+1].blockIdx&&nodes[i].res.entityType==='protein'&&nodes[i+1].res.entityType==='protein';
+        const error=i=>Math.hypot(nodes[i+1].x-nodes[i].x,nodes[i+1].y-nodes[i].y,nodes[i+1].z-nodes[i].z)-targetAt(i);
+        // Preserve short C-alpha separations observed in reference structures
+        // as well as ordinary variation around 3.8 Å.
+        const invalid=e=>e < -1.1 || e > .2;
+        const queue=[],queued=new Set(),affected=new Set();
+        const enqueue=i=>{if(valid(i)&&!queued.has(i)){queued.add(i);queue.push(i);}};
+        for(let i=0;i+1<nodes.length;i++)if(valid(i)&&nodes[i].referenceLockTarget&&nodes[i+1].referenceLockTarget&&invalid(error(i)))enqueue(i);
+        let cursor=0,steps=0;const maxSteps=Math.max(100000,nodes.length*2000);
+        while(cursor<queue.length&&steps++<maxSteps){
+            const i=queue[cursor++];queued.delete(i);const a=nodes[i],b=nodes[i+1],e=error(i);
+            if(cursor>4096&&cursor*2>queue.length){queue.splice(0,cursor);cursor=0;}
+            if(!invalid(e))continue;
+            const dx=b.x-a.x,dy=b.y-a.y,dz=b.z-a.z,d=Math.hypot(dx,dy,dz),scale=e/(2*(d||1));
+            for(const n of [a,b]){n.referenceLockTarget=null;n.referenceLockAtoms=null;}
+            affected.add(i);affected.add(i+1);
+            const x=d?dx*scale:e/2,y=dy*scale,z=dz*scale;
+            a.x+=x;a.y+=y;a.z+=z;b.x-=x;b.y-=y;b.z-=z;
+            enqueue(i-1);enqueue(i+1);
+        }
+        return {released:affected.size,converged:cursor===queue.length};
+    }
+    const api={optimize,releaseBackboneConflicts};if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.ProjectionRelaxation=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

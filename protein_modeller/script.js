@@ -328,6 +328,38 @@
             updatePhysicsSelectionInfo();refreshSelectedGlowIndices();updatePhysicsNodeColors();applyPhysicsVisibility();updateAtomRepresentation();updateCartoonRepresentation();
             alignmentTmViewer?.updateColors();drawIndividualMatrices();drawDifferenceMatrix();drawMorphMatrix();
         }
+        function referenceModifiedResidue(node) {
+            if(!node||node.res?.entityType!=='protein'||node.idx2==null)return null;
+            const target=node.res.atoms2?.[node.idx2],residue=transferredModelResidue(node);
+            return residue&&(residue!==target||(node.res.referenceOnly&&residue.parentResName))?residue:null;
+        }
+        function referenceModifiedColor(node) {
+            const residue=referenceModifiedResidue(node);if(!residue)return '#94a3b8';
+            const atom=node.res.atoms2[node.idx2],key=`${node.res.c1||node.res.c2||'A'}:${atom.resSeq??node.idx2}:${residue.resName}`;
+            let hash=0;for(const char of key)hash=(hash*31+char.charCodeAt(0))>>>0;
+            return UNI_PROT_FEATURE_COLORS[hash%UNI_PROT_FEATURE_COLORS.length];
+        }
+        function selectReferenceModifiedResidues(nodes) {
+            const matches=nodes.map(node=>({node,atom:node.res.atoms2?.[node.idx2]})).filter(item=>item.atom);
+            if(!matches.length)return;
+            const first=matches[0];selectLinkedEntity(first.node.res.c1,first.atom.resSeq,'residue',first.atom);
+            additionalSelections=matches.slice(1).map(({node,atom})=>({kind:'model',mode:'residue',chain:node.res.c1,resSeq:atom.resSeq,atom,res:node.res,referenceAtom:null,alphaAtom:atom}));
+            updatePhysicsSelectionInfo();refreshSelectedGlowIndices();updatePhysicsNodeColors();applyPhysicsVisibility();updateAtomRepresentation();updateCartoonRepresentation();
+            alignmentTmViewer?.updateColors();drawIndividualMatrices();drawDifferenceMatrix();drawMorphMatrix();
+        }
+        function renderReferenceModifiedInfo() {
+            const box=document.getElementById('referenceModifiedInfo');if(!box)return;
+            const active=physicsColorMode==='reference-modified';box.classList.toggle('hidden',!active);box.replaceChildren();if(!active)return;
+            const card=document.createElement('section');card.className='mutation-table-card';box.append(card);
+            const heading=document.createElement('h3');heading.textContent='Modified residue';card.append(heading);
+            const info=document.createElement('p');info.textContent='Modified residues from the reference structure match the colours shown below; other residues are grey. Select a residue to highlight it in the model.';card.append(info);
+            const matches=physicsNodes.filter(node=>referenceModifiedResidue(node));
+            if(!matches.length){const status=document.createElement('p');status.className='mt-2';status.textContent='No modified reference residues are present in this model.';card.append(status);return;}
+            const list=document.createElement('div');list.className='uniprot-feature-list mt-1 flex flex-wrap gap-1.5';card.append(list);
+            const addButton=(label,nodes,color)=>{const button=document.createElement('button');button.type='button';if(color){const dot=document.createElement('span');dot.className='inline-block w-2 h-2 rounded-full';dot.style.backgroundColor=color;button.append(dot,document.createTextNode(label));}else button.textContent=label;button.addEventListener('click',()=>selectReferenceModifiedResidues(nodes));list.append(button);};
+            addButton('Select all modified residues',matches);
+            for(const node of matches){const residue=referenceModifiedResidue(node),atom=node.res.atoms2[node.idx2];addButton(`${node.res.c1||node.res.c2||'A'}: ${residue.resName} ${atom.resSeq??node.idx2+1}`,[node],referenceModifiedColor(node));}
+        }
         function displayChainName(chain,source='reference') {
             const alphaChain=source==='alphaFold'?chain:alignmentResults.find(result=>result.c1===chain&&result.isEquivalent&&result.c2)?.c2;
             const id=modelData2.chains[alphaChain]?.[0]?.sourcePdbId;
@@ -1709,6 +1741,7 @@
                 ia * BLOSUM62_ALPHABET.length + ib
             ];
         }
+        window.AlignmentSimilarity.score = getBLOSUM62Score;
 
         function isSimilarAA(a, b) {
             // Gaps are never amino-acid similarities.
@@ -2191,7 +2224,7 @@
                 const key=[record.chainId,record.resSeq,record.insertionCode,record.resName].join(':');
                 if(!residues.has(key))residues.set(key,{chainId:record.chainId,resSeq:record.resSeq,resName:record.resName,insertionCode:record.insertionCode,atoms:[],names:new Set(),polymerRecord:false});
                 const group=residues.get(key);
-                if(record.groupPdb==='ATOM'||Number.isInteger(record.polymerPosition))group.polymerRecord=true;
+                if(record.groupPdb==='ATOM'||Number.isInteger(record.polymerPosition)||record.isModifiedPolymer)group.polymerRecord=true;
                 if(!group.names.has(record.atomName)){group.names.add(record.atomName);group.atoms.push(recordDescriptor.indices?recordDescriptor.indices[recordDescriptor.start+recordIndex]:recordDescriptor.start+recordIndex);}
             }
             const chainTypes=new Map();
@@ -2237,9 +2270,13 @@
 
         // PDB and mmCIF structure parsers retain polymer residues and reference atom entities.
         function parsePDBCalpha(pdbText,includeOther=true) {
-            const records=MemoryData.recordBuilder(['atomName','element','x','y','z','occupancy','insertionCode','resName','chainId','resSeq','bFactor','groupPdb']);
+            const records=MemoryData.recordBuilder(['atomName','element','x','y','z','occupancy','insertionCode','resName','chainId','resSeq','bFactor','groupPdb','isModifiedPolymer']);
             const compounds=[...pdbText.matchAll(/^COMPND\s+\d*\s*(.*)$/gm)].map(match=>match[1]).join(' ');
-            const ligandChains=new Set(),chainNames=new Map(),componentNames=new Map();
+            const ligandChains=new Set(),chainNames=new Map(),componentNames=new Map(),modifiedParents=new Map();
+            for(const line of pdbText.split('\n'))if(line.startsWith('MODRES')){
+                const name=line.slice(12,15).trim().toUpperCase(),chain=line.slice(16,17).trim()||'A',number=Number(line.slice(18,22)),insertion=line.slice(22,23).trim(),parent=line.slice(24,27).trim().toUpperCase();
+                if(name&&Number.isInteger(number)&&AA_3TO1[parent])modifiedParents.set([chain,number,insertion,name].join(':'),parent);
+            }
             for(const compound of compounds.split(/\bMOL_ID\s*:/i)) {
                 const name=compound.match(/\bMOLECULE\s*:\s*([^;]+);/i)?.[1]?.trim();
                 const chains=compound.match(/\bCHAIN\s*:\s*([^;]+);/i);
@@ -2253,13 +2290,18 @@
                 const atomName=line.slice(12,16).trim();
                 const x=Number(line.slice(30,38)),y=Number(line.slice(38,46)),z=Number(line.slice(46,54));
                 if(![x,y,z].every(Number.isFinite))continue;
+                const chainId=line.slice(21,22).trim()||'A',resSeq=Number(line.slice(22,26))||Number(line.slice(6,11))||0,insertionCode=line.slice(26,27).trim(),resName=line.slice(17,20).trim();
                 records.push({atomName,element:(line.slice(76,78).trim()||atomName.replace(/^[0-9]+/,'')[0]||'C').toUpperCase(),
                     x,y,z,occupancy:line.slice(54,60).trim()?Number(line.slice(54,60)):1,
-                    insertionCode:line.slice(26,27).trim(),resName:line.slice(17,20).trim(),
-                    chainId:line.slice(21,22).trim()||'A',resSeq:Number(line.slice(22,26))||Number(line.slice(6,11))||0,
+                    insertionCode,resName,chainId,resSeq,isModifiedPolymer:modifiedParents.has([chainId,resSeq,insertionCode,resName.toUpperCase()].join(':')),
                     bFactor:line.slice(60,66).trim() ? Number(line.slice(60,66)) : null,groupPdb:line.slice(0,6).trim()});
             }
-            return assembleStructureEntities(records.finish(),includeOther,'',ligandChains,chainNames,componentNames);
+            const parsed=assembleStructureEntities(records.finish(),includeOther,'',ligandChains,chainNames,componentNames);
+            for(const atom of parsed.allAtoms){
+                const parent=modifiedParents.get([atom.chainId,atom.resSeq,atom.sourceAtoms?.[0]?.insertionCode||'',atom.resName].join(':'));
+                if(parent&&atom.entityType==='protein'){atom.parentResName=parent;atom.singleChar=AA_3TO1[parent];}
+            }
+            return parsed;
         }
 
         function backboneDihedral(a,b,c,d) {
@@ -2294,7 +2336,7 @@
         function parseModelInputs(raw) {
             const entries = [];
             let sequenceNumber = 0;
-            function add(text, fasta = false) {
+            function add(text, fasta = false, header = '') {
                 const compact = text.replace(/\s/g, '').toUpperCase();
                 if (!compact) {
                     if (fasta) throw new Error('A FASTA record has no sequence.');
@@ -2307,7 +2349,8 @@
                         throw new Error('Invalid protein sequence. Use amino-acid letters, with an optional terminal *.');
                     }
                     if (sequence.length > 9999) throw new Error('Each sequence must contain at most 9999 residues.');
-                    entries.push({ id: `Sequence_${++sequenceNumber}`, sequence });
+                    const id = `Sequence_${++sequenceNumber}`;
+                    entries.push({ id, sequence, displayName:header.trim() || id });
                 } else {
                     if (!/^[A-Z0-9_-]+$/.test(compact)) throw new Error('Enter a structure ID, an amino-acid sequence, or FASTA.');
                     entries.push({ id: compact, sequence: null });
@@ -2315,10 +2358,11 @@
             }
             const text = String(raw || '').trim();
             if (text.includes('>')) {
-                let record = null;
+                let record = null, header = '';
                 for (const line of text.split(/\r?\n/)) {
                     if (line.trim().startsWith('>')) {
-                        if (record !== null) add(record, true);
+                        if (record !== null) add(record, true, header);
+                        header = line.trim().slice(1).trim();
                         record = '';
                     } else if (record !== null) {
                         record += line.trim();
@@ -2326,7 +2370,7 @@
                         line.split(',').forEach(part => add(part));
                     }
                 }
-                if (record !== null) add(record, true);
+                if (record !== null) add(record, true, header);
             } else {
                 // Commas separate entries; wrapped sequence lines belong to one chain.
                 for (const part of text.split(',')) {
@@ -2987,19 +3031,21 @@
 // mmcifParsing.js start
         function parseMmCifCalpha(text,includeOther=true) {
             const tokens=cifTokens(text),records=MemoryData.recordBuilder(['atomName','element','x','y','z','occupancy','insertionCode','resName','chainId','resSeq','bFactor','groupPdb','polymerPosition']);
-            let next=tokens.next(),firstModel=null,title='';const polymerEntities=new Map(),chainEntities=new Map(),entityNames=new Map(),componentNames=new Map(),ligandEntities=new Set(),observedPolymerPositions=Object.create(null);
+            let next=tokens.next(),firstModel=null,title='';const polymerEntities=new Map(),canonicalSequences=new Map(),chainEntities=new Map(),entityNames=new Map(),componentNames=new Map(),componentBonds=new Map(),ligandEntities=new Set(),observedPolymerPositions=Object.create(null);
             while(!next.done){
                 if(next.value==='_struct.title'){next=tokens.next();title=next.value||'';next=tokens.next();continue;}
                 if(next.value!=='loop_'){next=tokens.next();continue;}
                 const fields=[];next=tokens.next();
                 while(!next.done&&next.value.startsWith('_')){fields.push(next.value);next=tokens.next();}
-                if(fields[0]?.startsWith('_entity.')||fields[0]?.startsWith('_chem_comp.')||fields[0]?.startsWith('_entity_poly_seq.')||fields[0]?.startsWith('_pdbx_poly_seq_scheme.')||fields[0]?.startsWith('_struct_asym.')){
+                if(fields[0]?.startsWith('_entity.')||fields[0]?.startsWith('_entity_poly.')||fields[0]?.startsWith('_chem_comp.')||fields[0]?.startsWith('_chem_comp_bond.')||fields[0]?.startsWith('_entity_poly_seq.')||fields[0]?.startsWith('_pdbx_poly_seq_scheme.')||fields[0]?.startsWith('_struct_asym.')){
                     const category=fields[0].split('.')[0],indices=Object.fromEntries(fields.map((field,i)=>[field.slice(category.length+1),i]));
                     while(!next.done&&!/^(?:_|loop_|data_|save_|stop_)/.test(next.value)){
                         const row=[];for(let i=0;i<fields.length&&!next.done;i++){row.push(next.value);next=tokens.next();}if(row.length!==fields.length)break;
                         const get=name=>row[indices[name]];
                         if(category==='_entity'){const name=(get('pdbx_description')||'').trim();if(name&&name!=='.'&&name!=='?')entityNames.set(get('id'),name);if(/^phalloidin$/i.test(name))ligandEntities.add(get('id'));}
+                        else if(category==='_entity_poly'){const sequence=String(get('pdbx_seq_one_letter_code_can')||'').replace(/\s/g,'').toUpperCase();if(/^[ACDEFGHIKLMNPQRSTVWYBXZJUO]+$/.test(sequence))canonicalSequences.set(get('entity_id'),sequence);}
                         else if(category==='_chem_comp'){const name=get('name');if(name&&name!=='.'&&name!=='?')componentNames.set(get('id'),name);}
+                        else if(category==='_chem_comp_bond'){const id=get('comp_id'),a=get('atom_id_1'),b=get('atom_id_2'),order=get('value_order');if(id&&a&&b){if(!componentBonds.has(id))componentBonds.set(id,[]);componentBonds.get(id).push({a,b,order:order&&order!=='.'&&order!=='?'?order:'sing'});}}
                         else if(category==='_entity_poly_seq'){const id=get('entity_id'),position=Number(get('num')),monomer=get('mon_id');if(id&&Number.isInteger(position)&&position>0){if(!polymerEntities.has(id))polymerEntities.set(id,new Map());const map=polymerEntities.get(id);if(map.has(position)&&map.get(position)!==monomer)map.set(position,null);else map.set(position,monomer);}}
                         else {const chain=get(category==='_struct_asym'?'id':'asym_id'),entity=get('entity_id');if(chain&&entity&&chain!=='.'&&entity!=='.'&&entity!=='?')chainEntities.set(chain,entity);}
                     }continue;
@@ -3030,12 +3076,18 @@
             const ligandChains=new Set([...chainEntities].filter(([,entity])=>ligandEntities.has(entity)).map(([chain])=>chain));
             const chainNames=new Map([...chainEntities].map(([chain,entity])=>[chain,entityNames.get(entity)]).filter(([,name])=>name));
             const parsed=assembleStructureEntities(records.finish(),includeOther,title,ligandChains,chainNames,componentNames);
+            for(const atom of parsed.allAtoms)if(componentBonds.has(atom.resName))atom.componentBonds=componentBonds.get(atom.resName);
             parsed.observedPolymerPositions=Object.fromEntries(Object.entries(observedPolymerPositions).map(([chain,positions])=>[chain,[...positions]]));
             for(const [chain,atoms] of Object.entries(parsed.chains)){
                 const monomers=polymerEntities.get(chainEntities.get(chain));if(!monomers||!atoms.length||atoms[0].entityType!=='protein')continue;
                 const length=Math.max(...monomers.keys());if(length!==monomers.size||length>100000)continue;
                 const names=Array.from({length},(_,i)=>monomers.get(i+1));if(names.some(name=>!name))continue;
-                const sequence=names.map(name=>AA_3TO1[String(name).toUpperCase()]||'X').join('');
+                const monomerSequence=names.map(name=>AA_3TO1[String(name).toUpperCase()]||'X').join('');
+                const canonical=canonicalSequences.get(chainEntities.get(chain));
+                const sequence=canonical?.length===length&&[...monomerSequence].every((aa,i)=>aa==='X'||aa===canonical[i])?canonical:monomerSequence;
+                for(const atom of atoms)if(atom.singleChar==='X'&&Number.isInteger(atom.polymerPosition)){
+                    const aa=sequence[atom.polymerPosition-1];if(aa&&aa!=='X'){atom.singleChar=aa;atom.parentResName=Object.keys(AA_3TO1).find(name=>AA_3TO1[name]===aa)||null;}
+                }
                 if(atoms.some(atom=>!Number.isInteger(atom.polymerPosition)||atom.polymerPosition<1||atom.polymerPosition>length||(sequence[atom.polymerPosition-1]!=='X'&&sequence[atom.polymerPosition-1]!==atom.singleChar)))continue;
                 atoms.forEach(atom=>{atom.polymerSequence=sequence;atom.polymerMonomers=names;});
             }
@@ -4052,7 +4104,7 @@
                 }
                 if(!inputsUnchanged()||controller.signal.aborted)throw new Error('Inputs changed; press Build protein complex again.');
                 stringMatchReview={reference:currentStringReferenceKey(),fasta,aliases,taxon:targetTaxon,gapOpen:alignmentGapOpen,gapExtend:alignmentGapExtend,response};
-                if(publishStringMatches(response))void loadModelPair(document.getElementById('pdbInput1').value.trim(),document.getElementById('pdbInput2').value.trim().toUpperCase());
+                if(publishStringMatches(response))void loadModelPair(document.getElementById('pdbInput1').value.trim(),document.getElementById('pdbInput2').value.trim());
             }catch(error){if(!controller.signal.aborted){appendReferenceSearchStep(status,error.message);syncStringMatchStatusVisibility();}}
             finally{if(stringMetadataController===controller)stringMetadataController=null;stringMatchingLoading=false;updateBuildButtonState();const reviewStatus=document.getElementById('stringReviewStatus');if(reviewStatus)reviewStatus.textContent=document.getElementById('stringMatchStatus').textContent;}
 
@@ -4131,7 +4183,7 @@
                 atom.sequenceFallbackReason = fallbackReason || 'sequence-input';
             });
             if (!alphaFoldCoordinates) parsed.allAtoms.forEach(atom => { atom.plddt = null; });
-            return { pdbId: entry.id, parsed, text, format, sequenceOnly: Boolean(sequence), sequenceFallback: Boolean(sequence && !entry.sequence), fallbackReason, alphaFoldCoordinates, alphaFoldEntryCount };
+            return { pdbId: entry.id, displayName:entry.displayName || entry.id, parsed, text, format, sequenceOnly: Boolean(sequence), sequenceFallback: Boolean(sequence && !entry.sequence), fallbackReason, alphaFoldCoordinates, alphaFoldEntryCount };
         }
 
         function buildModel2FromFiles(fileResults) {
@@ -4159,10 +4211,137 @@
                     caAtoms.push(...atoms);
                 });
 
-                files.push({ pdbId: fr.pdbId, fileIndex });
+                files.push({ pdbId: fr.pdbId, displayName:fr.displayName || fr.pdbId, fileIndex, pseudoAlphaFold:fr.pseudoAlphaFold || null });
             });
 
             return { chains, caAtoms, files };
+        }
+
+        // Prepare a target sequence against one AlphaFold structure using the
+        // same sequence initialization and projection as a normal draft build.
+        async function preparePseudoAlphaFold(target, template, signal) {
+            const source=await loadModelInput({id:template.accession,sequence:null},true,signal);
+            if(source.sequenceOnly)throw new Error('Template AlphaFold coordinates are unavailable');
+            const targetChains=buildModel2FromFiles([target]).chains;
+            const referenceChains=Object.fromEntries(Object.entries(source.parsed.chains).filter(([,atoms])=>atoms[0]?.entityType==='protein'));
+            const targetKey=Object.keys(targetChains)[0];
+            const candidates=Object.fromEntries(Object.keys(referenceChains).map(key=>[key,[targetKey]]));
+            const snapshot=chains=>Object.fromEntries(Object.entries(chains).map(([key,atoms])=>[key,atoms.map(modellingAtomSnapshot)]));
+            const threshold=parseFloat(document.getElementById('similarityThreshold').value)||20;
+            cancelModellingCalculations();
+            const output=await runModellingWorker({id:modellingCalculationVersion,chainCandidates:candidates,
+                sequenceFallbackChains:Object.keys(referenceChains),mergeAcrossReferenceSources:false,
+                chains1:snapshot(referenceChains),chains2:snapshot(targetChains),
+                threshold,collectRejectedAlignments:true,editedMatches:[],
+                settings:{mode:alignmentMode,gapOpen:alignmentGapOpen,gapExtend:alignmentGapExtend}});
+            if(signal?.aborted)throw signal.reason || new DOMException('Build cancelled','AbortError');
+            const best=output.results.filter(result=>result.isEquivalent&&!result.referenceOnly&&result.c2===targetKey)
+                .sort((a,b)=>b.identity-a.identity || b.score-a.score)[0];
+            if(!best){
+                const error=new Error('Template did not meet the sequence alignment threshold');
+                const rejected=(output.rejectedAlignments||[]).filter(item=>item.c2===targetKey).sort((a,b)=>b.identity-a.identity || b.score-a.score)[0];
+                if(rejected)error.templateAlignment={...rejected,threshold,accession:template.accession};
+                throw error;
+            }
+            const draft=await prepareCpuDraftCoordinates([best],source,targetChains,{initializeSequences:true});
+            if(signal?.aborted)throw signal.reason || new DOMException('Build cancelled','AbortError');
+            const result=await loadModelInput({id:target.pdbId,uploadFile:{text:async()=>draft.cif}},true,signal);
+            const templateAtoms=referenceChains[best.c1], atoms=Object.values(result.parsed.chains).flat().filter(atom=>atom.entityType==='protein');
+            const targetAtoms=targetChains[targetKey];
+            if(atoms.length!==targetAtoms.length)throw new Error('Prepared template model has an unexpected sequence length');
+            const positions=Array(targetAtoms.length).fill(null), plddt=Array(targetAtoms.length).fill(0), classification=Array(targetAtoms.length).fill('unaligned');
+            for(const pair of best.alignedPairs){
+                if(pair.idx1===null||pair.idx2===null)continue;
+                const atom=templateAtoms[pair.idx1], position=Number(atom.resSeq)-1;
+                if(Number.isInteger(position)&&position>=0)positions[pair.idx2]=position;
+                plddt[pair.idx2]=Number.isFinite(atom.plddt)?atom.plddt:null;
+                classification[pair.idx2]=targetAtoms[pair.idx2].singleChar===atom.singleChar?'identical':'substitution';
+            }
+            atoms.forEach((atom,i)=>{atom.plddt=plddt[i];atom.pseudoAlignment=classification[i];});
+            // The regular simulation export uses B factors for origin. For this
+            // intermediate AlphaFold-like input they must carry template pLDDT,
+            // including for viewers that read the mmCIF text independently.
+            result.text=result.text.split('\n').map(line=>{
+                if(!/^(?:ATOM|HETATM)\s/.test(line))return line;
+                const columns=line.trim().split(/\s+/),index=Number(columns[7])-1;
+                if(columns.length<15 || !Number.isInteger(index) || index<0 || index>=plddt.length)return line;
+                columns[12]=Number.isFinite(plddt[index])?plddt[index].toFixed(2):'?';
+                return columns.join(' ');
+            }).join('\n');
+            atoms.forEach((atom,i)=>{for(const sourceAtom of atom.sourceAtoms||[])sourceAtom.bFactor=plddt[i];});
+            result.pdbId=target.pdbId;
+            result.displayName=target.displayName || target.pdbId;
+            result.pseudoAlphaFold={templateAccession:template.accession,mapping:positions,alignment:`Template ${best.align1}\nTarget   ${best.align2}`,
+                identity:best.identity,source:template.source};
+            result.sequenceOnly=false;result.sequenceFallback=false;result.alphaFoldCoordinates=true;
+            return result;
+        }
+
+        async function readUniProtCandidate(id, requestSignal) {
+            const base=`https://rest.uniprot.org/uniprotkb/${encodeURIComponent(id)}`;
+            const response=await fetch(`${base}.fasta`,{signal:requestSignal});
+            if(!response.ok)throw new Error(`UniProt sequence request returned HTTP ${response.status}`);
+            const text=await response.text();
+            if(!text.trim()){
+                try {
+                    const info=await fetch(`${base}.json`,{signal:requestSignal});
+                    if(info.ok){const data=await info.json();if(data.entryType==='Inactive'){
+                        const reason=data.inactiveReason?.deletedReason || data.inactiveReason?.inactiveReasonType || 'reason not provided';
+                        throw new Error(`UniProt entry is inactive (${reason})`);
+                    }}
+                } catch(error) {if(requestSignal?.aborted || /^UniProt entry is inactive/.test(error.message))throw error;}
+                throw new Error('UniProt returned an empty sequence response');
+            }
+            if(!text.trimStart().startsWith('>'))throw new Error('UniProt returned a response that is not FASTA');
+            let records;
+            try {records=parseModelInputs(text);}catch(error){throw new Error(`UniProt FASTA could not be parsed: ${error.message}`);}
+            if(records.length!==1)throw new Error(`UniProt returned ${records.length} FASTA records; expected one`);
+            if(!records[0].sequence)throw new Error('UniProt FASTA record has no sequence');
+            return records[0].sequence;
+        }
+
+        async function findPseudoAlphaFoldTemplate(target, referenceAccessions, signal, onProgress, onBlastStart = () => {}, onBlastEnd = () => {}) {
+            const sequence=Object.values(target.parsed.chains).flat().filter(atom=>atom.entityType==='protein').map(atom=>atom.singleChar).join('');
+            if(!sequence)throw new Error('Target has no protein sequence');
+            const threshold=parseFloat(document.getElementById('similarityThreshold').value)||20;
+            const referenceOnly=document.getElementById('blastReferenceOnly').checked;
+            const configuredMinutes=Number(document.getElementById('blastWaitMinutes').value);
+            const waitMinutes=Number.isFinite(configuredMinutes)&&configuredMinutes>=1&&configuredMinutes<=60?configuredMinutes:10;
+            if(referenceOnly)onProgress({stage:'referenceOnly'});
+            return window.PseudoAlphaFoldSearch.findTemplate({sequence,targetAccession:target.pdbId,referenceAccessions,signal,onProgress,
+                onTiming:(label,duration,metadata)=>{const timeline=globalThis.BuildTimeline;if(timeline?.state.startedAt!==null)timeline?.detailDuration('AlphaFold template discovery',label,duration,{input:target.pdbId,...metadata,startOffsetMs:performance.now()-duration-timeline.state.startedAt});},
+                exactSearch:referenceOnly?null:(seq,requestSignal)=>window.PseudoAlphaFoldSearch.searchExactUniProt(seq,{signal:requestSignal}),
+                search:referenceOnly?null:async (seq,requestSignal)=>{
+                    onBlastStart('Waiting for an EMBL-EBI contact email…');
+                    const email=await window.BlastEmail.requestEmail(requestSignal);
+                    if(!email)throw new Error('BLAST search skipped because no email was provided');
+                    const skip=new AbortController(),timeout=AbortSignal.timeout(waitMinutes*60000),started=performance.now();
+                    const timing=globalThis.BuildTimeline?.detailStart('AlphaFold template discovery','BLAST search',{input:target.pdbId});
+                    let outcome='Done',status='Submitting';
+                    const progress=()=>onBlastStart(`UniProt BLAST: ${status.toLowerCase()} · ${Math.floor((performance.now()-started)/1000)}s elapsed (limit ${waitMinutes} min)`,()=>skip.abort());
+                    progress();const timer=setInterval(progress,1000);
+                    try {
+                        return await window.PseudoAlphaFoldSearch.searchUniProtBlast(seq,{email,signal:AbortSignal.any([requestSignal,timeout,skip.signal]),onPoll:value=>{status=value;progress();}});
+                    } catch(error) {
+                        outcome=requestSignal.aborted?'Cancelled':'Failed';
+                        if(requestSignal.aborted)throw error;
+                        if(skip.signal.aborted){outcome='Skipped';throw new Error('BLAST search skipped; checking reference structures');}
+                        if(timeout.aborted){outcome='Timed out';throw new Error(`BLAST search exceeded the ${waitMinutes}-minute wait limit; checking reference structures`);}
+                        throw error;
+                    } finally {clearInterval(timer);globalThis.BuildTimeline?.detailEnd(timing,outcome);onBlastEnd();}
+                },
+                getSequence:readUniProtCandidate,
+                align:(a,b)=>alignProteinSequences(a,b),
+                isSuitable:alignment=>alignment.identity>=threshold,
+                getModel:async (id,requestSignal)=>{
+                    const response=await fetch(`https://alphafold.ebi.ac.uk/api/prediction/${encodeURIComponent(id)}`,{signal:requestSignal});
+                    if(response.status===404)return null;
+                    if(!response.ok)throw new Error(`AlphaFold HTTP ${response.status}`);
+                    const models=await response.json();
+                    if(!Array.isArray(models))throw new Error('Invalid AlphaFold response');
+                    return models.find(model=>model.pdbUrl||model.cifUrl)||null;
+                }
+            });
         }
 
 // modelInput.js end
@@ -4171,6 +4350,11 @@
         // ==========================================
         // 5. PDB FETCHING & DATA LOADING
         // ==========================================
+        function appendComponentBondLoop(assembly, deposited) {
+            if (/^_chem_comp_bond\./m.test(assembly)) return assembly;
+            const loop=deposited.match(/^loop_[ \t]*\r?\n_chem_comp_bond\.[\s\S]*?^#[^\n]*(?:\n|$)/m);
+            return loop ? `${assembly}\n${loop[0]}` : assembly;
+        }
         async function fetchPdbData(cleanId,signal) {
             let pdbText = null;
             const extractAcc = cleanId.replace(/^AF[-_]?/i, '').replace(/[-_]?F\d+$/i, '').trim();
@@ -4206,7 +4390,16 @@
                         const response = await fetch(url,{signal});
                         if (response.ok) {
                             const text = await response.text();
-                            if (text && (text.includes('_atom_site.') || /^ATOM  /m.test(text))) { pdbText = text; break; }
+                            if (text && (text.includes('_atom_site.') || /^ATOM  /m.test(text))) {
+                                pdbText = text;
+                                // RCSB assembly files omit chemical component bonds.
+                                // Keep assembly coordinates and add only the deposited bond dictionary.
+                                if(i===0&&!/^_chem_comp_bond\./m.test(text)){
+                                    try {const deposited=await fetch(`https://files.rcsb.org/download/${cleanId}.cif`,{signal});if(deposited.ok)pdbText=appendComponentBondLoop(text,await deposited.text());}
+                                    catch(error){if(signal?.aborted)throw error;console.warn('Could not load reference component bonds:',error);}
+                                }
+                                break;
+                            }
                         }
                     } catch (e) { if (signal?.aborted) throw e; }
                 }
@@ -7232,6 +7425,32 @@
             return new Map(atoms.filter(atom => atom.atomName).map(atom => [atom.atomName, atom]));
         }
 
+        // Express a modified reference residue in the model residue's local
+        // N-CA-C frame, without changing the shared AlphaFold source atoms.
+        const transferredResidueCache = new WeakMap();
+        function transferredModelResidue(node) {
+            const target=node.res.atoms2?.[node.idx2],reference=node.idx1==null?null:node.res.atoms1?.[node.idx1];
+            if(!target||!reference||node.res.referenceOnly||!node.usedInAlignment||!reference.parentResName||
+               reference.singleChar!==target.singleChar||reference.resName===target.resName)return target;
+            const cached=transferredResidueCache.get(node);
+            if(cached?.reference===reference&&cached.target===target)return cached.residue;
+            const refAtoms=referenceLockResidueAtoms(reference),targetAtoms=referenceLockResidueAtoms(target);
+            const refCA=refAtoms.get('CA'),targetCA=targetAtoms.get('CA');
+            if(!refCA||!targetCA)return target;
+            const from=sequenceResidueFrame(refAtoms.get('N'),refCA,refAtoms.get('C'));
+            const to=sequenceResidueFrame(targetAtoms.get('N'),targetCA,targetAtoms.get('C'));
+            if(!from||!to)return target;
+            const sourceAtoms=Array.from(reference.sourceAtoms,atom=>{
+                const delta=[atom.x-refCA.x,atom.y-refCA.y,atom.z-refCA.z];
+                const local=from.map(axis=>axis.reduce((sum,value,i)=>sum+value*delta[i],0));
+                return {...atom,x:targetCA.x+local.reduce((sum,value,i)=>sum+value*to[i][0],0),
+                    y:targetCA.y+local.reduce((sum,value,i)=>sum+value*to[i][1],0),
+                    z:targetCA.z+local.reduce((sum,value,i)=>sum+value*to[i][2],0)};
+            });
+            const residue={...target,resName:reference.resName,parentResName:reference.parentResName,componentBonds:reference.componentBonds,sourceAtoms};
+            transferredResidueCache.set(node,{reference,target,residue});return residue;
+        }
+
         function chunkAlignmentColor(group) {
             return Number.isInteger(group) ? `hsl(${(group * 137.508) % 360}, 75%, 55%)` : '#94a3b8';
         }
@@ -7353,7 +7572,7 @@
                     }
                     if (!node.usedInAlignment || node.idx1 === null || node.idx2 === null) continue;
                     const nearest=nearestUnaligned.get(index);
-                    if (!sourceLocksAllAlignedResidues(node) && nearest <= lockAlignedResiduesDistance) continue;
+                    if (!sourceLocksAllAlignedResidues(node) && transferredModelResidue(node)===node.res.atoms2[node.idx2] && nearest <= lockAlignedResiduesDistance) continue;
                     const referenceCount = referenceAssembly ? referenceFiles.length : 1;
                     const residues = Array.from({length: referenceCount}, (_, referenceIndex) => referenceLockResidue(node, referenceIndex));
                     const weights = residues.map((residue, referenceIndex) => residue ? (referenceAssembly ? referenceInfluences[referenceIndex] ?? 1 : model1Influence) : 0);
@@ -7362,10 +7581,10 @@
                     if (!weightTotal) continue;
                     const coordinate = axis => residues.reduce((sum, residue, referenceIndex) => sum + (residue ? weights[referenceIndex] * residue[axis] : 0), 0) / weightTotal;
                     node.referenceLockTarget = {x: coordinate('x') - physicsCenterOffset.cx, y: coordinate('y') - physicsCenterOffset.cy, z: coordinate('z') - physicsCenterOffset.cz};
-                    const sourceAtoms = node.res.atoms2[node.idx2]?.sourceAtoms?.length ? node.res.atoms2[node.idx2].sourceAtoms : [node.res.atoms2[node.idx2]];
+                    const sourceResidue = transferredModelResidue(node);
+                    const sourceAtoms = sourceResidue?.sourceAtoms?.length ? sourceResidue.sourceAtoms : [sourceResidue];
                     // A partial reference conformation would tear bonds to atoms
                     // that still follow the source residue's geometry.
-                    const sourceResidue = node.res.atoms2[node.idx2];
                     const referenceAtoms = residues.map(referenceLockResidueAtoms);
                     const completeReference = residues.every((residue, referenceIndex) => !weights[referenceIndex] ||
                         (residue?.resName === sourceResidue.resName && sourceAtoms.every(source =>
@@ -7426,12 +7645,18 @@
                 globalThis.BuildTimeline?.detailDuration('Reference lock target breakdown',label,duration,metadata);
         }
 
+        let correctedReferenceLockRevision=-1;
         function applyReferenceCoordinateLocks() {
             if (typeof animationPlaying !== 'undefined' && animationPlaying) return;
             if (!lockAlignedResiduesToReference) return;
             for (const node of physicsNodes) {
                 if (!node.referenceLockTarget) continue;
                 node.x = node.referenceLockTarget.x; node.y = node.referenceLockTarget.y; node.z = node.referenceLockTarget.z;
+            }
+            if(correctedReferenceLockRevision!==physicsLockTargetRevision){
+                correctedReferenceLockRevision=physicsLockTargetRevision;
+                const result=globalThis.ProjectionRelaxation.releaseBackboneConflicts(physicsNodes,()=>BACKBONE_BOND_LEN);
+                if(!result.converged)console.warn('Backbone lock correction reached its iteration limit.');
             }
         }
 
@@ -7748,6 +7973,12 @@
                 ? multiReferenceBuild?.groupPoses?.[activeConformationGroup]?.atoms?.[mergedIndex] : null;
             return groupAtom?.alignmentEvidence ?? atom?.alignmentEvidence;
         }
+        function nodeAlignmentScore(node) {
+            const atom=node.res.atoms2?.[node.idx2],mergedIndex=atom?.mergedNodeIndex;
+            const groupAtom=Number.isInteger(mergedIndex)&&Number.isInteger(activeConformationGroup)
+                ? multiReferenceBuild?.groupPoses?.[activeConformationGroup]?.atoms?.[mergedIndex] : null;
+            return groupAtom ? groupAtom.alignmentScore : atom?.alignmentScore;
+        }
         function isNodeVisibleInPhysics(node, ignoreHomologyVisibility=false) {
             if (!node?.res) return false;
             if(node.simulationIndex!==undefined&&conformationNodeOpacity(node.simulationIndex)<=0)return false;
@@ -7768,8 +7999,11 @@
                 if(selectionMatches(node)?!selectedResiduesVisible:!unselectedResiduesVisible)return false;
             }
             if (physicsOriginColorMode) {
-                const hasAF = node.idx2 !== null&&!node.res.referenceOnly;
-                if (!visibleOriginReferences(node).length && !(hasAF && originAFVisible)) return false;
+                const origin=residueOrigin(node),referenceVisible=visibleOriginReferences(node).length>0;
+                const targetVisible=origin.kind==='sequence'
+                    ? origin.sequenceOnly && (pseudoAlphaFoldInOriginModel()?originSequenceVisible:originAFVisible)
+                    : Boolean(origin.kind && originAFVisible);
+                if (!referenceVisible && !targetVisible) return false;
             }
             return true;
         }
@@ -8073,6 +8307,7 @@
                     : mode === 'origin' ? '#3498db'
                     : PD_BE_SIM_MODES.includes(mode) ? pdbeSimulationColor(physicsNodes[referenceNodeIndex],mode)
                     : mode==='pdbe-annotations' ? (pdbeFeatures(physicsNodes[referenceNodeIndex]).length?'#ef4444':'#94a3b8')
+                    : mode==='reference-modified' ? referenceModifiedColor(physicsNodes[referenceNodeIndex])
                     : mode==='mutations' ? (mutationFeatures(physicsNodes[referenceNodeIndex]).length?'#ef4444':'#94a3b8')
                     : mode==='structure-domains' ? (structureDomainColors.get(referenceNodeIndex)||'#d1d5db')
                     : mode==='ted-domains' ? tedDomainColor(afAtom)
@@ -9412,7 +9647,7 @@
         // Prepare a CPU draft with the same lock and projection routines used by
         // the renderer-backed build. The temporary simulation state is restored
         // even when preparation fails or the input is superseded.
-        async function prepareCpuDraftCoordinates(results, reference, targetChains) {
+        async function prepareCpuDraftCoordinates(results, reference, targetChains, options={}) {
             const saved={nodes:physicsNodes,positions:physicsPositions,blocks:morphMatrixBlocks,offset:physicsCenterOffset,
                 references:referenceFiles,assembly:referenceAssembly,targetSource:buildTargetSource};
             const revision=++physicsSetupRevision, generation=modelBuildGeneration;
@@ -9439,12 +9674,14 @@
                 if(!physicsNodes.length)throw new Error('No chains available to prepare.');
                 alignAlphaFoldChunks();
                 await updateReferenceCoordinateLockTargetsAsync();
-                applyReferenceCoordinateLocks();propagateInitialReferenceLockDisplacements();
+                applyReferenceCoordinateLocks();
+                propagateInitialReferenceLockDisplacements();
+                if(options.initializeSequences) initializeSequenceFromReference();
                 const projection=await refineInitialGeometry(generation,revision);
                 if(generation!==modelBuildGeneration||revision!==physicsSetupRevision)throw new DOMException('Draft superseded','AbortError');
                 const chains={};
                 for(const node of physicsNodes){const key=node.res.c1;if(!chains[key])chains[key]=[];chains[key].push({x:node.x,y:node.y,z:node.z,entityType:node.res.entityType});}
-                const cif=generateSimulationMmCifString(null,false,false,true)
+                const cif=generateSimulationMmCifString(null,false,false,true,false)
                     .replace('data_StringScape_Homology_Modeller_simulation','data_StringScape_prepared_draft')
                     .replace('_entry.id StringScape_Homology_Modeller_simulation','_entry.id StringScape_prepared_draft')
                     .replace("_struct.title 'StringScape Homology Modeller 3D Elastic Network Physics Simulation Model'","_struct.title 'StringScape prepared draft; no simulation run'")
@@ -11783,6 +12020,7 @@
         function animateLoop() {
             requestAnimationFrame(animateLoop);
             if(document.hidden){spinLastTime=null;return;}
+            syncRunningSimulationMenuOption();
             if(physicsSetupPending){
                 if(physicsPreparationPreview&&physicsViewVisible()&&(typeof stagedLiveView!=='function'||stagedLiveView()))
                     physicsRenderer.render(physicsPreparationPreview.scene,physicsCamera);
@@ -12227,7 +12465,7 @@
         }
         function computeModellingAlignments(data,onProgress=()=>{}) {
             const modelData1={chains:data.chains1},modelData2={chains:data.chains2};
-            let alignmentResults=[];const automaticChainMatches=new Map(),editedChainMatches=new Map(data.editedMatches);
+            let alignmentResults=[];const rejectedAlignments=[],automaticChainMatches=new Map(),editedChainMatches=new Map(data.editedMatches);
             const threshold=data.threshold;
             let completed=0;const sequenceCache=new Map(),phaseTimings={};
             let phaseStart=performance.now();
@@ -12260,7 +12498,10 @@
 
                     const align=(entityType==='protein'&&projectReferencePolymerAlignment(atoms1,seq2,(a,b)=>cachedAlignment(a,b,false)))||cachedAlignment(seq1,seq2,entityType==='nucleotide');
                     if(entityType==='nucleotide')align.similarity=align.identity;
-                    if(data.sequenceFallbackChains?.includes(c1)&&align.identity<threshold)return;
+                    if(data.sequenceFallbackChains?.includes(c1)&&align.identity<threshold){
+                        if(data.collectRejectedAlignments)rejectedAlignments.push({c1,c2,identity:align.identity,score:align.score,align1:align.align1,align2:align.align2});
+                        return;
+                    }
                     align.c1 = c1;
                     align.c2 = c2;
                     align.atoms1 = atoms1;
@@ -12332,7 +12573,7 @@
                 onProgress({stage:'fits',completed:index+1,total:alignmentResults.length});
             }
             phaseTimings.structureFitsAndCoordinatesMs=performance.now()-phaseStart;
-            return {results:alignmentResults.map(({atoms1,atoms2,...result})=>result),automaticMatches:automaticChainMatches,coverageResults,sequenceAlignmentCount:sequenceCache.size,phaseTimings};
+            return {results:alignmentResults.map(({atoms1,atoms2,...result})=>result),rejectedAlignments,automaticMatches:automaticChainMatches,coverageResults,sequenceAlignmentCount:sequenceCache.size,phaseTimings};
         }
         function modellingWorkerRuntime(){
             self.onmessage=({data})=>{
@@ -12688,7 +12929,7 @@
             return [...components.values()];
         }
         async function prepareBridgeReferences(state,generation,setBuildStatus) {
-            const threshold=parseFloat(document.getElementById('similarityThreshold').value)||25;
+            const threshold=parseFloat(document.getElementById('similarityThreshold').value)||20;
             const warnings=[];state.bridgeProteinAliases=new Map();
             const aliasRoot=key=>{while(state.bridgeProteinAliases.has(key)&&state.bridgeProteinAliases.get(key)!==key)key=state.bridgeProteinAliases.get(key);return key;};
             for(const group of state.conformationGroups){
@@ -12813,7 +13054,7 @@
             if(generation!==modelBuildGeneration)return false;
             const snapshotTiming=globalThis.BuildTimeline?.detailStart('Sequence alignment','Create worker input snapshots');
             const data={id,chainCandidates,sequenceFallbackChains:[...sequenceFallbackChains],mergeAcrossReferenceSources:referenceFiles.length===1&&Boolean(referenceFiles[0].mergedReference),chains1:snapshot(referenceChains),chains2:snapshot(modelChains),
-                threshold:parseFloat(document.getElementById('similarityThreshold').value)||25,
+                threshold:parseFloat(document.getElementById('similarityThreshold').value)||20,
                 editedMatches:[...editedChainMatches],settings:{mode:alignmentMode,gapOpen:alignmentGapOpen,gapExtend:alignmentGapExtend}};
             globalThis.BuildTimeline?.detailEnd(snapshotTiming);
             try{
@@ -14061,7 +14302,6 @@
             for(const option of document.getElementById('recentModels').options){
                 if(!option.value)continue;
                 const button=document.createElement('button');button.type='button';button.textContent=option.textContent;
-                button.style.whiteSpace='normal';button.style.overflowWrap='anywhere';
                 button.addEventListener('click',()=>{
                     closeRecentModelsMenu();
                     const select=document.getElementById('recentModels');
@@ -14243,6 +14483,21 @@
         let readyModelGeneration = -1;
         function showPhysicsViewerLoading(){document.getElementById('physicsInitialLoading')?.classList.remove('hidden');}
         function hidePhysicsViewerLoading(){document.getElementById('physicsInitialLoading')?.classList.add('hidden');}
+        function resetPseudoBuildProgress() {
+            const section=document.getElementById('pseudoBuildProgress');
+            section.hidden=true;document.getElementById('pseudoBuildProgressList').replaceChildren();
+            const skip=document.getElementById('skipCurrentBlast');skip.hidden=true;skip.onclick=null;skip.disabled=false;
+        }
+        function createPseudoBuildProgress(targets) {
+            const section=document.getElementById('pseudoBuildProgress'),list=document.getElementById('pseudoBuildProgressList');
+            list.replaceChildren();section.hidden=!targets.some(target=>target.sequenceOnly&&target.fallbackReason!=='forced');
+            return targets.map(target=>{
+                const row=document.createElement('li'),name=document.createElement('strong'),status=document.createElement('span');
+                name.textContent=target.displayName || target.pdbId;status.textContent=target.sequenceOnly?(target.fallbackReason==='forced'?'Sequence-only modelling':'Waiting for template search'):'AlphaFold model available';
+                row.append(name,status);list.append(row);
+                return text=>{status.textContent=text;};
+            });
+        }
         function cancelModelBuild() {
             if (!modelLoading && !(modelBuildStartedAt!==null&&!modelBuildCompleted) && !referenceSearchLoading && !siftsLookupLoading && !stringMatchingLoading) return;
             window.invalidateComplexTitle?.();
@@ -14266,10 +14521,12 @@
             completedModelInputKey = null;
             clearModelUI();
             hidePhysicsViewerLoading();
+            resetPseudoBuildProgress();
             updateProgressBar(0);
             document.getElementById('modelBuildTime').textContent = 'Model build cancelled';
             updateBuildButtonState();
         }
+        document.getElementById('cancelViewerBuild')?.addEventListener('click',cancelModelBuild);
         function toggleStringFinder() {
             const content = document.getElementById('stringUploadBox');
             const expanded = content.classList.toggle('hidden') === false;
@@ -14279,7 +14536,12 @@
         function resizeStructureIdInputs() {
             for(const id of ['referenceSearchInput','pdbInput1','pdbInput2']){
                 const input=document.getElementById(id);
-                if(input){input.style.height='auto';input.style.height=Math.max(id==='referenceSearchInput'?80:56,input.scrollHeight+2)+'px';}
+                if(input){
+                    const length=input.value.trim().length;
+                    input.style.fontSize=length>250?'15px':length>80?'17px':'';
+                    input.style.lineHeight=length>80?'1.45':'';
+                    input.style.height='auto';input.style.height=Math.max(id==='referenceSearchInput'?80:56,input.scrollHeight+2)+'px';
+                }
             }
         }
         function updateExampleSelection() {
@@ -14588,6 +14850,7 @@
             modelBuildInputKey = currentModelInputKey();
             completedModelInputKey = null;
             updateBuildButtonState();
+            resetPseudoBuildProgress();
             showPhysicsViewerLoading();
             clearModelUI();
             if(pauseBeforeFirstBuildSimulation)setPhysicsColorMode('chain');
@@ -14643,19 +14906,72 @@
                 // reference annotations so fusion and mapping warnings still apply.
                 if (!directReferences && !chainMappingReport) {
                     const ids = files1.map(file => String(file.pdbId || '').toUpperCase()).filter(id => /^[0-9][A-Z0-9]{3}$/.test(id));
+                    const mappingTiming=ids.length?globalThis.BuildTimeline?.detailStart('AlphaFold template discovery','Reference UniProt mapping',{references:ids.join(', ')}):null;
+                    let mappingStatus='Done';
                     if (ids.length) try {
                         const mappings = await Promise.all(ids.map(id => discoverReferenceMappings([id], AbortSignal.any([buildSignal, AbortSignal.timeout(180000)]))));
                         if (generation !== modelBuildGeneration) return;
                         renderChainMappingReport({referenceText:document.getElementById('pdbInput1').value, targetText:pdbId2Raw, records:mappings.flatMap(mapping => mapping.records), notes:mappings.flatMap(mapping => mapping.notes)});
                     } catch (error) {
+                        mappingStatus=buildSignal.aborted?'Cancelled':'Failed';
                         if (buildSignal.aborted) throw error;
                         console.warn('Reference chimera and mapping checks unavailable:', error);
+                    } finally {globalThis.BuildTimeline?.detailEnd(mappingTiming,mappingStatus);}
+                }
+                const host=document.getElementById('pseudoAlphaFoldResults'),section=document.getElementById('pseudoAlphaFoldSection');
+                window.PseudoAlphaFoldViewer.clear(host);section.hidden=true;
+                const sequenceOnlyFallbacks=[];
+                if(!directReferences){
+                    const referenceAccessions=[...new Set((chainMappingReport?.records||[]).flatMap(record=>record.accessions||[]))];
+                    const progressRows=createPseudoBuildProgress(fileResults2);
+                    for(let index=0;index<fileResults2.length;index++){
+                        const target=fileResults2[index];
+                        if(!target.sequenceOnly || target.fallbackReason==='forced')continue;
+                        section.hidden=false;
+                        const report=window.PseudoAlphaFoldViewer.create(host,target.displayName || target.pdbId);
+                        const update=text=>{if(generation!==modelBuildGeneration)return;report.status(text);progressRows[index](text);setBuildStatus(text);};
+                        let openedSearchViewer=false, searchReported=false;
+                        try {
+                            const discovery=await findPseudoAlphaFoldTemplate(target,referenceAccessions,buildSignal,progress=>{
+                                const text=progress.stage==='referenceOnly'?'Reference-only mode: skipping UniProt sequence searches.':progress.stage==='exact'?'Checking for an exact UniProt sequence match…':progress.stage==='searching'?'Preparing UniProt BLAST search…':`Checking ${progress.accession} (${progress.source})…`;
+                                update(text);
+                            },(text,skipSearch)=>{
+                                if(generation!==modelBuildGeneration)return;
+                                if(!openedSearchViewer){window.appNavigate?.(3);showPhysicsViewerLoading();openedSearchViewer=true;update(text);}
+                                if(skipSearch){const skip=document.getElementById('skipCurrentBlast');skip.hidden=false;skip.onclick=()=>{skip.disabled=true;skipSearch();};if(!searchReported){report.status('Searching UniProt BLAST for AlphaFold templates…');searchReported=true;}progressRows[index](text);setBuildStatus(text);}
+                            },()=>{if(generation!==modelBuildGeneration)return;const skip=document.getElementById('skipCurrentBlast');skip.hidden=true;skip.onclick=null;skip.disabled=false;});
+                            target.pseudoWarnings=discovery.warnings;
+                            for(const warning of discovery.warnings)report.warning(warning);
+                            if(!discovery.template){sequenceOnlyFallbacks.push(target.displayName || target.pdbId);update('No suitable template found; using sequence-only modelling.');continue;}
+                            const template=discovery.template;
+                            if(template.identical){
+                                const exact=await loadModelInput({id:template.accession,sequence:null},true,buildSignal);
+                                if(exact.sequenceOnly)throw new Error('Identical AlphaFold model is unavailable');
+                                const atoms=Object.values(exact.parsed.chains).flat().filter(atom=>atom.entityType==='protein');
+                                if(atoms.map(atom=>atom.singleChar).join('')===template.sequence){
+                                    exact.pdbId=target.pdbId;exact.displayName=target.displayName || target.pdbId;exact.pseudoAlphaFold={templateAccession:template.accession,mapping:atoms.map(atom=>Number(atom.resSeq)-1),identical:true};
+                                    fileResults2[index]=exact;update(`Identical sequence: using AlphaFold ${template.accession}.`);continue;
+                                }
+                            }
+                            update(`Building a pseudo-AlphaFold model using ${template.accession}…`);
+                            const pseudo=await preparePseudoAlphaFold(target,template,buildSignal);
+                            if(generation!==modelBuildGeneration)return;
+                            fileResults2[index]=pseudo;
+                            report.model(pseudo,template);progressRows[index](`Pseudo-AlphaFold model ready: ${template.accession}.`);
+                        }catch(error){
+                            if(buildSignal.aborted)throw error;
+                            target.pseudoWarnings=[...(target.pseudoWarnings||[]),error.message||'Template modelling failed'];
+                            report.warning(error.message||'Template modelling failed',error.templateAlignment);
+                            sequenceOnlyFallbacks.push(target.displayName || target.pdbId);
+                            update('Template modelling was unavailable; using sequence-only modelling.');
+                        }
                     }
                 }
                 if(directReferences){
                     const ids=files1.map(file=>file.pdbId.toUpperCase()).filter(id=>/^[0-9][A-Z0-9]{3}$/.test(id));
                     if(ids.length){
                         setBuildStatus('Looking up reference chain UniProt IDs…');
+                        const mappingTiming=globalThis.BuildTimeline?.detailStart('AlphaFold template discovery','Reference UniProt mapping',{references:ids.join(', ')});let mappingStatus='Done';
                         try {
                             const mappings=await Promise.all(ids.map(id=>{
                                 const cached=referenceSearchResults.find(hit=>hit.identifier===id&&hit.mapping);
@@ -14672,10 +14988,11 @@
                                 if(accessions.length===1)for(const atom of atoms)if((atom.entityType||'protein')==='protein')atom.sourcePdbId=accessions[0];
                             }
                         } catch(error){
+                            mappingStatus=buildSignal.aborted?'Cancelled':'Failed';
                             if(buildSignal.aborted)throw error;
                             console.warn('Reference UniProt discovery unavailable:',error);
                             document.getElementById('fetchSiftsStatus').textContent='Reference chain UniProt lookup failed; the build will continue without those annotations.';
-                        }
+                        } finally {globalThis.BuildTimeline?.detailEnd(mappingTiming,mappingStatus);}
                     }
                 }
                 if(files1.length>1 || directReferences){beginStagedBuild(files1,fileResults2,generation);multiReferenceBuild.directReferences=directReferences;files1=[files1[0]];model1Influence=multiReferenceBuild.weights[0];}
@@ -14709,9 +15026,9 @@
                 if (sideChainJiggleEnabled !== desiredJiggle) toggleSideChainJiggle();
                 const fallbackIds = fileResults2.filter(file => file.sequenceFallback).map(file => file.pdbId);
                 const notice = document.getElementById('sequenceOnlyNotice');
-                notice.textContent = sequenceCount || file1.sequenceOnly
-                    ? 'Sequence inputs use reference-guided synthetic Cα chains where aligned reference coordinates are available. Their synthetic distances are blank in the matrix and do not set non-backbone spring lengths. Expect low model accuracy. For higher accuracy, run the missing sequences through AlphaFold and upload them to this box.' : '';
+                notice.textContent = '';
                 if (fallbackIds.length) notice.textContent = `No AlphaFold model found for ${fallbackIds.join(', ')}; using UniProt sequences with approximate side chains. ` + notice.textContent;
+                const pseudoWarnings=fileResults2.flatMap(file=>file.pseudoWarnings||[]);
                 notice.classList.toggle('hidden', !notice.textContent);
                 const fallbackWarning = fallbackIds.length ? `No AlphaFold model found for ${fallbackIds.join(', ')}; using UniProt sequences with approximate side chains instead. Expect low model accuracy. For higher accuracy, run the missing sequences through AlphaFold and upload them to the AlphaFold IDs box.` : '';
 
@@ -14737,6 +15054,7 @@
                 modelData2.caAtoms = built2.caAtoms;
                 modelData2.files = built2.files;
                 alphaFoldMolstarFiles = fileResults2;
+                updateOriginFilterBtnsUI();
                 document.getElementById('AFTitle').textContent = id2List.join(' + ');
                 const fileWord = id2List.length > 1 ? `${id2List.length} files` : '1 file';
                 const model2Nucleotides=built2.caAtoms.filter(atom=>atom.entityType==='nucleotide').length;
@@ -14784,7 +15102,7 @@
                         state.precomputedAlignments.push({results:alignmentResults, coverage:latestCoverageResults, matches:new Map(automaticChainMatches)});
                     }
                     state.bridgePlans=planConformationBridges(state.files,state.conformationGroups,state.precomputedAlignments,modelData2.chains,
-                        parseFloat(document.getElementById('similarityThreshold').value)||25);
+                        parseFloat(document.getElementById('similarityThreshold').value)||20);
                     if(!await prepareBridgeReferences(state,generation,setBuildStatus)||generation!==modelBuildGeneration)return;
                     renderSequenceCoverage(state.files,state.precomputedAlignments.map(item=>item.coverage));
                     selectDraftReferences(state);
@@ -14807,6 +15125,7 @@
 
                 setBuildStatus(pauseBeforeFirstBuildSimulation?'Preparing aligned model and molecular geometry…':'Preparing simulation and building the spring network…');
                 window.appNavigateWhenSimulationStarts?.();
+                if(sequenceOnlyFallbacks.length || pseudoWarnings.length)window.appNavigate?.(3);
                 const mergedReferenceWarning=multiReferenceBuild?.files.some(file=>file.mergedReference)
                     ? 'At least one reference has no sequence overlap with the other references. The app has merged this reference with another, using AlphaFold models as a template, to estimate how these references are positioned relative to one another in space. Note that the app currently struggles in these situations, so the model is likely to be inaccurate.' : '';
                 const modal = document.getElementById('errorModal');
@@ -14816,10 +15135,13 @@
                 // information used by the simulation nodes, before geometry preparation.
                 const warningNodes = physicsPositions.map(pos => ({blockIdx:pos.blockIdx, res:pos.res, idx2:pos.pair.idx2,
                     usedInAlignment:!pos.res.referenceOnly && isEquivalentPair(pos.res.atoms1, pos.res.atoms2, pos.pair)}));
-                const accuracyWarning = [...new Set([existingWarning,mergedReferenceWarning,fallbackWarning,chimeraMappingWarning(chainMappingReport?.records),preservedFusionWarning(alignmentResults),directReferences?'':unanchoredTargetWarning(warningNodes),directReferences?'':modelAccuracyWarning(warningNodes),currentStringReviewValid()?stringPartialBuildWarning(stringMatchReview.response.matches):''].filter(Boolean))].join('\n\n');
+                const sequenceOnlyWarning=sequenceOnlyFallbacks.length ? `No suitable AlphaFold template was available for ${sequenceOnlyFallbacks.join(', ')}. The build will use sequence-only modelling for ${sequenceOnlyFallbacks.length===1?'this protein':'these proteins'}. Expect low accuracy.` : '';
+                const templateSearchWarning=pseudoWarnings.length ? `Template search warning: ${[...new Set(pseudoWarnings)].map(warning=>String(warning).replace(/[.\s]+$/,'')).join('; ')}.` : '';
+                const accuracyWarning = [...new Set([existingWarning,mergedReferenceWarning,sequenceOnlyWarning,templateSearchWarning,fallbackWarning,chimeraMappingWarning(chainMappingReport?.records),preservedFusionWarning(alignmentResults),directReferences?'':unanchoredTargetWarning(warningNodes),directReferences?'':modelAccuracyWarning(warningNodes),currentStringReviewValid()?stringPartialBuildWarning(stringMatchReview.response.matches):''].filter(Boolean))].join('\n\n');
                 if (accuracyWarning) showWarning(accuracyWarning);
                 await initPhysicsSimulation();
                 if(generation!==modelBuildGeneration)return;
+                updateOriginFilterBtnsUI();
                 if(typeof multiReferenceBuild!=='undefined'&&multiReferenceBuild){multiReferenceBuild.busy=false;renderStagedReferenceControls();renderStagedBuildControls();}
                 if(!physicsNodes.length)hidePhysicsViewerLoading();
                 if (backboneLinesGroup) backboneLinesGroup.visible = true;
@@ -15457,7 +15779,7 @@
                     return;
                 }
                 const id1 = document.getElementById('pdbInput1').value.trim();
-                const id2 = document.getElementById('pdbInput2').value.trim().toUpperCase();
+                const id2 = document.getElementById('pdbInput2').value.trim();
                 if(!id1)return;
                 const uploadedReference=uploadedStructureFiles.reference && id1.toUpperCase()===uploadedStructureFiles.reference.inputValue;
                 if(!uploadedReference){
@@ -15499,7 +15821,7 @@
 
             for (const eventType of ['input', 'change']) {
                 document.getElementById('buildSettingsContent').addEventListener(eventType, e => {
-                    if (!e.target.matches('input, select, textarea') || e.target.id === 'autoBiologicalMotionAI') return;
+                    if (!e.target.matches('input, select, textarea') || ['autoBiologicalMotionAI','blastEmailSetting'].includes(e.target.id)) return;
                     if (modelBuildCompleted || buildSettingsChanged) {
                         buildSettingsChanged = true;
                         updateBuildButtonState();
@@ -15743,9 +16065,35 @@
         let originPDBVisible = true;
         let originReferenceVisibility = [];
         let originAFVisible = true;
+        let originSequenceVisible = true;
+        let originPseudoCache=null;
+
+        function pseudoAlphaFoldInOriginModel() {
+            const files=modelData2?.files||[];
+            if(originPseudoCache?.files===files && originPseudoCache.nodes===physicsNodes)return originPseudoCache.value;
+            const value=files.some(file=>file.pseudoAlphaFold&&!file.pseudoAlphaFold.identical)||physicsNodes.some(node=>{
+                const atom=node.res?.atoms2?.[node.idx2];return Boolean(atom?.pseudoAlignment);
+            });
+            originPseudoCache={files,nodes:physicsNodes,value};return value;
+        }
+        function originTargetAtom(node) {
+            if(node.idx2==null||node.res.referenceOnly)return null;
+            const atom=node.res.atoms2?.[node.idx2],index=atom?.mergedNodeIndex;
+            return (Number.isInteger(index)&&Number.isInteger(activeConformationGroup)?multiReferenceBuild?.groupPoses?.[activeConformationGroup]?.atoms?.[index]:null)||atom;
+        }
+        function residueOrigin(node) {
+            return window.ResidueOrigin.describe({reference:originReferenceIndices(node).length>0,atom:originTargetAtom(node),files:modelData2?.files||[],pseudoInModel:pseudoAlphaFoldInOriginModel(),referenceOnly:node.res.referenceOnly});
+        }
 
         function originReferenceIndices(node) {
-            if (node.idx1 === null) return [];
+            const atom=originTargetAtom(node),origins=atom?.draftOrigins;
+            if(Array.isArray(origins)&&multiReferenceBuild?.kind==='combined'){
+                return [...new Set(origins.filter(origin=>{
+                    const draftNode=multiReferenceBuild.drafts?.[origin.draft]?.viewState?.nodes?.[origin.node];
+                    return draftNode && draftNode.idx1!=null;
+                }).map(origin=>origin.draft))];
+            }
+            if (node.idx1 == null || (nodeAlignmentEvidence(node)===0&&!node.res.referenceOnly)) return [];
             if (!referenceAssembly) return [0];
             const indices = [];
             for (let index = 0; index < referenceFiles.length; index++) {
@@ -15755,7 +16103,7 @@
             return indices;
         }
         function visibleOriginReferences(node) {
-            return originReferenceIndices(node).filter(index => referenceAssembly
+            return originReferenceIndices(node).filter(index => referenceAssembly || multiReferenceBuild?.kind==='combined'
                 ? originReferenceVisibility[index] !== false : originPDBVisible);
         }
         function setOriginReferenceVisible(index, visible) {
@@ -15771,6 +16119,8 @@
                 originPDBVisible = !originPDBVisible;
             } else if (modelNum === 2) {
                 originAFVisible = !originAFVisible;
+            } else if (modelNum === 3) {
+                originSequenceVisible = !originSequenceVisible;
             }
             updateOriginFilterBtnsUI();
             applyPhysicsVisibility();
@@ -15778,12 +16128,28 @@
             updateModel1AlignmentColors();
             updateAtomRepresentation();
         }
+        document.getElementById('toggleOriginSequenceBtn')?.addEventListener('click',()=>toggleOriginModelFilter(3));
+
+        function originKeyHtml(pseudo) {
+            return pseudo?'Origin: <span style="color:#3498db">Reference PDB</span> · <span style="color:#2eccbf">AlphaFold / template AlphaFold</span> · <span style="color:#b3c935">Sequence-only</span> · grey: template mapping unavailable':'Origin: <span style="color:#3498db">Reference PDB</span> · <span style="color:#2eccbf">AlphaFold</span>';
+        }
+        function renderOriginInformation(pseudo) {
+            const box=document.getElementById('originInfo');if(!box)return;
+            const detail=pseudo?'Teal marks residues covered by AlphaFold or a template AlphaFold model. Yellow-green marks sequence-only residues absent from both the template AlphaFold and reference structure. Grey means template mapping is unavailable.':'Teal marks residues from AlphaFold. If only a sequence is available and no pseudo-AlphaFold was built, the two-colour view also uses teal for that fallback.';
+            box.innerHTML=`<div class="mutation-table-card"><h3>Origin</h3><p><span style="color:#3498db">Blue</span> marks residues present in the reference PDB. ${detail}</p><p class="mt-2">When a residue has both reference and AlphaFold support, reference blue takes priority while the reference is visible. Use the origin controls above the viewer to show or hide sources.</p></div>`;
+            if(physicsOriginColorMode){const key=document.getElementById('physicsColourKey');if(key)key.innerHTML=originKeyHtml(pseudo);}
+        }
 
         function updateOriginFilterBtnsUI() {
             const btn1 = document.getElementById('toggleOriginPDBBtn');
             const icon1 = document.getElementById('originPDBEyeIcon');
             const btn2 = document.getElementById('toggleOriginAFBtn');
             const icon2 = document.getElementById('originAFEyeIcon');
+            const sequenceButton=document.getElementById('toggleOriginSequenceBtn');
+            const pseudo=pseudoAlphaFoldInOriginModel();
+            renderOriginInformation(pseudo);
+            if(sequenceButton){sequenceButton.hidden=!pseudo;sequenceButton.setAttribute('aria-pressed',String(originSequenceVisible));sequenceButton.querySelector('i').className=`fa-solid fa-eye${originSequenceVisible?'':'-slash'} text-[10px]`;}
+            const afText=document.getElementById('originAFBtnText');if(afText)afText.textContent=pseudo?'AlphaFold / template AlphaFold':'AlphaFold';
             const perReference = document.getElementById('originReferenceToggles');
             const multiple = referenceFiles.length > 1;
             if (btn1) btn1.style.display = multiple ? 'none' : '';
@@ -15800,7 +16166,7 @@
                         : 'px-2.5 py-1.5 rounded-lg text-xs font-medium border border-dashed border-slate-700 bg-slate-900/60 text-slate-500 hover:text-slate-400 transition flex items-center gap-1.5';
                     const swatch = document.createElement('span');
                     swatch.className = 'w-2 h-2 rounded-full inline-block shadow-sm';
-                    swatch.style.backgroundColor = referenceColor(index);
+                    swatch.style.backgroundColor = window.ResidueOrigin.colors.reference;
                     const icon = document.createElement('i');
                     icon.className = `fa-solid ${visible ? 'fa-eye' : 'fa-eye-slash'} text-[10px]`;
                     button.append(swatch, document.createTextNode(file.pdbId), icon);
@@ -16729,14 +17095,17 @@
             const targetScale=Math.max(.05,quantile);
             state.scale+=(targetScale-state.scale)*(1-Math.exp(-elapsed/.5));
         }
-        function calculateBackboneIssueScores(nodes){
+        function calculateBackboneIssueScores(nodes,colourScale=false){
             const scores=new Float32Array(nodes.length);
             for(let i=0;i+1<nodes.length;i++){
                 const a=nodes[i],b=nodes[i+1];
                 if(a.blockIdx!==b.blockIdx||a.res.entityType==='other')continue;
                 const target=a.res.entityType==='nucleotide'?backboneRestLength(i):BACKBONE_BOND_LEN;
-                const error=Math.abs(Math.hypot(b.x-a.x,b.y-a.y,b.z-a.z)-target);
-                if(error<.005)continue;
+                const distance=Math.hypot(b.x-a.x,b.y-a.y,b.z-a.z);
+                const error=colourScale&&a.res.entityType==='protein'
+                    ? Math.max(0,2.7-distance,distance-4.0)
+                    : Math.abs(distance-target);
+                if(error<.005&&(!colourScale||a.res.entityType==='nucleotide'))continue;
                 scores[i]=Math.max(scores[i],error);scores[i+1]=Math.max(scores[i+1],error);
             }
             return scores;
@@ -16745,7 +17114,7 @@
         function backboneIssueColor(index){
             const cache=backboneIssueColourCache,now=performance.now();
             if(cache.nodes!==physicsNodes||now-cache.at>=250){
-                cache.scores=calculateBackboneIssueScores(physicsNodes);cache.nodes=physicsNodes;cache.at=now;
+                cache.scores=calculateBackboneIssueScores(physicsNodes,true);cache.nodes=physicsNodes;cache.at=now;
             }
             return stericClashScoreColor(Math.min(1,(cache.scores[index]??0)/2));
         }
@@ -17078,7 +17447,6 @@
             const proteinChainColors = physicsColorMode === 'chain' ? buildProteinChainColors() : null;
 
             const accessibleAreas=physicsColorMode==='accessible-surface-area'?accessibleSurfaceValues():null;
-            const AFColor = new THREE.Color('#2eccbf');
             const afDistances=physicsColorMode==='af-difference'?afHomologyDistances():null;
             const keyframeColors=physicsColorMode==='keyframe-difference'?keyframeDifferenceColors():null;
             const siteColors=physicsColorMode==='binding-sites'||physicsColorMode==='binding-site-type'?bindingSiteColors(physicsColorMode==='binding-site-type'):null;
@@ -17094,16 +17462,8 @@
                     color = new THREE.Color(alignmentDistanceColor(physicsReferenceDistance(node)));
                 } else if (physicsOriginColorMode) {
                     const references = visibleOriginReferences(node);
-                    const hasAF = node.idx2 !== null && !node.res.referenceOnly && originAFVisible;
-                    color = new THREE.Color(0, 0, 0);
-                    let weight = 0;
-                    for (const index of references) {
-                        const influence = referenceAssembly ? referenceInfluences[index] ?? 1 : 1;
-                        color.add(new THREE.Color(referenceColor(index)).multiplyScalar(influence));
-                        weight += influence;
-                    }
-                    if (hasAF) { color.add(AFColor.clone().multiplyScalar(model2Influence)); weight += model2Influence; }
-                    if (weight) color.multiplyScalar(1 / weight);
+                    const origin=residueOrigin(node);
+                    color=new THREE.Color(window.ResidueOrigin.color(origin,references.length>0,pseudoAlphaFoldInOriginModel()));
                 } else if (physicsColorMode === 'membrane') {
                     color = new THREE.Color(membraneResidueDisplayColor(i));
                 } else if (physicsColorMode === 'membrane-placement') {
@@ -17135,6 +17495,8 @@
                     color = new THREE.Color(pdbeSimulationColor(node,physicsColorMode));
                 } else if (physicsColorMode==='pdbe-annotations') {
                     color = new THREE.Color(pdbeFeatures(node).length?'#ef4444':'#94a3b8');
+                } else if (physicsColorMode==='reference-modified') {
+                    color = new THREE.Color(referenceModifiedColor(node));
                 } else if (physicsColorMode==='mutations') {
                     color = new THREE.Color(mutationFeatures(node).length?'#ef4444':'#94a3b8');
                 } else if (physicsColorMode==='structure-domains') {
@@ -17172,7 +17534,7 @@
                     const referenceAtom = node.idx1 !== null ? node.res.atoms1[node.idx1] : null;
                     const evidence=nodeAlignmentEvidence(node);
                     color = new THREE.Color(physicsColorMode==='aligned'&&evidence!==undefined
-                        ? evidence===0?'#64748b':evidence===2?'#00c9b7':'#0284c7'
+                        ? evidence===0?'#64748b':evidence===2?similarSubstitutionColor(atom,referenceAtom,nodeAlignmentScore(node)):evidence===1&&node.res.entityType==='protein'?nonpositiveSubstitutionColor(atom,referenceAtom,nodeAlignmentScore(node)):'#0284c7'
                         : physicsResidueColor(atom, physicsColorMode, node.usedInAlignment, referenceAtom));
                 }
                 // Origin colours above are shared constants; copy before shading
@@ -17495,13 +17857,27 @@
             if (a === b) return '#0284c7';
             // BLOSUM62 measures amino-acid similarity, not nucleotide substitutions.
             if (atom.entityType === 'nucleotide' || counterpart.entityType === 'nucleotide') return '#0284c7';
-            return isSimilarAA(a, b) ? '#00c9b7' : '#0284c7';
+            return isSimilarAA(a, b) ? '#00c9b7' : '#a3c624';
+        }
+        function similarSubstitutionColor(atom,counterpart,score) {
+            if(Number.isFinite(score)&&score>0)return window.AlignmentSimilarity.color(score);
+            const a=atom?.singleChar?.toUpperCase(),b=counterpart?.singleChar?.toUpperCase();
+            return a&&b&&a!==b&&isSimilarAA(a,b) ? window.AlignmentSimilarity.color(getBLOSUM62Score(a,b)) : '#00c9b7';
+        }
+        function nonpositiveSubstitutionColor(atom,counterpart,score) {
+            const a=atom?.singleChar?.toUpperCase(),b=counterpart?.singleChar?.toUpperCase();
+            if(!Number.isFinite(score) && a&&b&&a!==b)score=getBLOSUM62Score(a,b);
+            return window.AlignmentSimilarity.nonpositive(Number.isFinite(score)&&score<=0?score:null);
         }
         function physicsResidueColor(atom, mode, aligned = false, counterpart = null) {
             if (PD_BE_SIM_MODES.includes(mode)) { const node=physicsNodes.find(item=>(item.idx2!==null&&item.res.atoms2?.[item.idx2]===atom)||(item.idx1!==null&&item.res.atoms1?.[item.idx1]===atom)); return pdbeSimulationColor(node,mode); }
             if (mode === 'pdbe-annotations') { const node=physicsNodes.find(item=>(item.idx2!==null&&item.res.atoms2?.[item.idx2]===atom)||(item.idx1!==null&&item.res.atoms1?.[item.idx1]===atom)); return pdbeFeatures(node).length?'#ef4444':'#94a3b8'; }
+            if (mode === 'reference-modified') { const node=physicsNodes.find(item=>(item.idx2!==null&&item.res.atoms2?.[item.idx2]===atom)||(item.idx1!==null&&item.res.atoms1?.[item.idx1]===atom)); return referenceModifiedColor(node); }
             if (mode === 'mutations') { const node=physicsNodes.find(item=>(item.idx2!==null&&item.res.atoms2?.[item.idx2]===atom)||(item.idx1!==null&&item.res.atoms1?.[item.idx1]===atom)); return mutationFeatures(node).length?'#ef4444':'#94a3b8'; }
-            if (mode === 'aligned') return alignedResidueColor(atom, counterpart, aligned);
+            if (mode === 'aligned') {
+                const category=alignedResidueColor(atom,counterpart,aligned);
+                return category==='#00c9b7'?similarSubstitutionColor(atom,counterpart):category==='#a3c624'?nonpositiveSubstitutionColor(atom,counterpart):category;
+            }
             if (mode === 'charge') {
                 const aa=atom?.singleChar;
                 return aa==='D'||aa==='E'?'#ef4444':aa==='K'||aa==='R'?'#2563eb':aa==='H'?'#93c5fd':'#94a3b8';
@@ -17514,10 +17890,17 @@
             }
             if (mode === 'plddt') {
                 const value = atom?.plddt;
-                if (!Number.isFinite(value) || value <= 0) return '#94a3b8';
+                if (!Number.isFinite(value) || value < 0 || value > 100) return '#94a3b8';
                 return value >= 90 ? '#1964b0' : value >= 70 ? '#65cbf3' : value >= 50 ? '#ffdb13' : '#ff7d45';
             }
             return '#94a3b8';
+        }
+        function syncRunningSimulationMenuOption() {
+            const running=Boolean(groupSimulation && !groupSimulation.complete && groupSimulation.index>=0 && physicsRunning && simulationPhase===2 && !modelLoading);
+            const option=document.querySelector('#physicsColorSelect option[value="running-simulation"]');
+            const button=document.querySelector('#physicsColorMenu button[data-color-mode="running-simulation"]');
+            if(option && option.hidden===running)option.hidden=!running;
+            if(button && button.hidden===running)button.hidden=!running;
         }
         function syncPhysicsColorMenu() {
             if(typeof multiReferenceBuild!=='undefined'&&multiReferenceBuild?.view==='aligned'){
@@ -17532,6 +17915,7 @@
             trigger.replaceChildren(document.createTextNode(select.selectedOptions[0]?.textContent || physicsColorMode+' '));
             const chevron=document.createElement('i');chevron.className='fa-solid fa-chevron-down ml-1';chevron.setAttribute('aria-hidden','true');trigger.append(chevron);
             menu.querySelectorAll('button[data-color-mode]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.colorMode===physicsColorMode)));
+            syncRunningSimulationMenuOption();
         }
         function renderComparisonColourInfo(mode){
             const box=document.getElementById('comparisonColourInfo');if(!box)return;
@@ -17582,12 +17966,12 @@
             if(explanation)explanation.textContent=`During draft builds, aligned residues sourced from the reference are locked to reference coordinates. Other aligned residues are locked when more than ${distance} residues from an unaligned region. The combined model is unlocked.`;
         }
         function setPhysicsColorMode(mode) {
-            const minimalUnavailable=['structure-domains','ted-domains','protein-id','aligned','locked','alpha-chunks','origin','difference','af-difference','rotational-symmetry','pattern-variance','equivalent-protein-shape','keyframe-difference','running-simulation','residue-speed','binding-sites','binding-site-type','pdbe-annotations',...PD_BE_SIM_MODES,'mutations','mutation-effect-basic','spring-strain','qmeandisco','secondary'];
+            const minimalUnavailable=['structure-domains','ted-domains','protein-id','aligned','locked','alpha-chunks','origin','difference','af-difference','rotational-symmetry','pattern-variance','equivalent-protein-shape','keyframe-difference','running-simulation','residue-speed','binding-sites','binding-site-type','pdbe-annotations',...PD_BE_SIM_MODES,'reference-modified','mutations','mutation-effect-basic','spring-strain','qmeandisco','secondary'];
             if(window.batchMinimalBondData&&(minimalUnavailable.includes(mode)||mode.startsWith('uniprot-'))){syncPhysicsColorMenu();showWarning('This colour mode requires data not saved in a minimal batch result. Use Most data or Full session for these options.');return;}
             if(typeof multiReferenceBuild!=='undefined'&&multiReferenceBuild?.view==='aligned'){
                 if(['reference','chain','protein','equivalent','aligned','distance'].includes(mode)){multiReferenceBuild.alignedMode=mode;physicsColorMode=mode;syncPhysicsColorMenu();renderStagedPreview();}return;
             }
-            if (!['structure-domains','ted-domains','chain','molecule-type','chain-random','residue-index','uniform','protein-id','rotational-symmetry','pattern-variance','equivalent-protein-shape','keyframe-difference','residue-speed','running-simulation','backbone-issues','steric-clashes','binding-sites','binding-site-type','pdbe-annotations',...PD_BE_SIM_MODES,'mutations','mutation-effect-basic','constraint-confidence','spring-strain','membrane-score','alpha-pae','model-confidence','local-confidence','placement-2','placement-5','qmeandisco','element','side-chains','origin','aligned','locked','alpha-chunks','membrane','membrane-placement','charge','hydrophobicity','accessible-surface-area','secondary','plddt','difference','af-difference',...Object.keys(UNI_PROT_FEATURE_MODES)].includes(mode)) return;
+            if (!['structure-domains','ted-domains','chain','molecule-type','chain-random','residue-index','uniform','protein-id','rotational-symmetry','pattern-variance','equivalent-protein-shape','keyframe-difference','residue-speed','running-simulation','backbone-issues','steric-clashes','binding-sites','binding-site-type','pdbe-annotations',...PD_BE_SIM_MODES,'reference-modified','mutations','mutation-effect-basic','constraint-confidence','spring-strain','membrane-score','alpha-pae','model-confidence','local-confidence','placement-2','placement-5','qmeandisco','element','side-chains','origin','aligned','locked','alpha-chunks','membrane','membrane-placement','charge','hydrophobicity','accessible-surface-area','secondary','plddt','difference','af-difference',...Object.keys(UNI_PROT_FEATURE_MODES)].includes(mode)) return;
             const changedConfidenceMode=mode!==physicsColorMode&&['local-confidence','placement-2','placement-5'].includes(mode);
             if(['residue-speed','running-simulation'].includes(mode)&&!['residue-speed','running-simulation'].includes(physicsColorMode))resetResidueSpeedTracking();
             if(mode==='accessible-surface-area')accessibleSurfaceCache=null;
@@ -17613,6 +17997,7 @@
             renderPdbeSimulationInfo();
             renderPdbeInfo();
             renderMutationInfo();
+            renderReferenceModifiedInfo();
             if(typeof multiReferenceBuild!=='undefined'&&multiReferenceBuild&&stagedLiveView())multiReferenceBuild.liveColorMode=mode;
             syncPhysicsColorMenu();
             updateUniProtFetchingBadge();
@@ -17629,6 +18014,7 @@
             updateLipidColors();
             membraneRepelledColorMask=null;
             physicsOriginColorMode = mode === 'origin';
+            if(physicsOriginColorMode)updateOriginFilterBtnsUI();
             physicsDifferenceMode = mode === 'difference';
             document.getElementById('physicsPulseKey')?.classList.toggle('hidden', physicsOriginColorMode);
             document.getElementById('physicsDifferenceKey')?.classList.toggle('hidden', !physicsDifferenceMode);
@@ -17646,7 +18032,7 @@
                 'pattern-variance':'Pattern variance: <span style="color:#38bdf8">low deviation</span> → <span style="color:#facc15">moderate</span> → <span style="color:#ef4444">high</span>; repeated translations and rotations of equivalent proteins, scored in Å using corresponding residues; grey: no supported pattern. Pattern markers show cyan local helical centre axes and 3D arrows at protein centres pointing along the repeat, with lines connecting the centres. Separate repeats are fitted independently; two-copy patterns establish a movement but cannot validate its repetition.',
                 'equivalent-protein-shape':'Equivalent protein shape: <span style="color:#38bdf8">low difference</span> → <span style="color:#facc15">moderate</span> → <span style="color:#ef4444">high</span>; each residue is scored by deviations in its distances to other residues from the across-chain average; dark grey: no equivalent protein comparison.',
                 'keyframe-difference':`Keyframe conformation difference: <span style="color:#38bdf8">little change</span> → <span style="color:#facc15">moderate</span> → <span style="color:#ef4444">large change</span> in distances to sampled residues across saved keyframes. ${keyframeDifferenceNormalized?'Colours are scaled to the current model’s 95th percentile.':'Medium change: 2.5 Å; large change: 5 Å or more (mean variation).'} Grey: unavailable. <button id="keyframeDifferenceNormalize" type="button" aria-pressed="${keyframeDifferenceNormalized}" class="bg-slate-800 rounded-lg px-2 py-1">Normalised: ${keyframeDifferenceNormalized?'True':'False'}</button>`,
-                'backbone-issues':'Backbone issues: grey means the adjacent backbone distances are within 0.005 Å of their targets; yellow → red shows increasing deviation, reaching red at 1 Å. Each residue shows the worst deviation of its adjacent bonds. Protein targets are 3.8 Å; nucleotide targets follow the backbone restraint.',
+                'backbone-issues':'Backbone issues: protein residues are grey when adjacent Cα distances are between 2.7 and 4.0 Å. Yellow → red shows increasing distance outside that range, reaching red at 1 Å beyond it. Nucleotide distances are compared with their backbone restraint targets. Each residue shows the worst adjacent distance.',
                 'steric-clashes':'Steric clashes: grey means no clash; yellow → red shows increasing overlap relative to the simulation’s steric exclusion distance. Each residue shows its worst overlap. Bonded neighbours and rigid internal contacts are excluded. This is a residue-level check, not an all-atom clash score.',
                 'running-simulation':'Running simulation: cores use residue speed (<span style="color:#38bdf8">blue</span> → <span style="color:#facc15">yellow</span> → <span style="color:#ef4444">red</span>); active neighbours use darker speed colours · <span style="color:#166534">Dark green: processed core</span> · <span style="color:#8eafbd">Dull light blue: previously active neighbour</span> · <span style="color:#d1d5db">Grey: waiting in pass 1</span> · <span style="color:#a4bca2">Dull light green: waiting in pass 2</span>. Progress resets for pass 2.',
                 'residue-speed':'Residue speed: <span style="color:#38bdf8">stationary or slow</span> → <span style="color:#facc15">moderate</span> → <span style="color:#ef4444">fast</span>. Colours use smoothed movement in Å/s; non-protein atoms are grey. The scale is fixed unless normalisation is enabled.',
@@ -17657,6 +18043,7 @@
                 'pdbe-sim-solvent':'Simulated solvent interactions: red indicates an annotation.',
                 'pdbe-sim-pore':'Simulated pore-facing residues: red indicates an annotation.',
                 'pdbe-annotations':'PDBe literature annotations: <span style="color:#ef4444">red</span> residues have AI-mined literature mentions; grey means none found or unavailable.',
+                'reference-modified':'Modified residue: colours match the reference modifications listed on the left; grey = other residues.',
                 mutations:'Mutations: <span style="color:#ef4444">red</span> residues have UniProt mutation or variant annotations; grey residues have none or data is unavailable.',
                 'mutation-effect-basic':'Mutation effect (predicted): <span style="color:#38bdf8">low</span> → <span style="color:#facc15">moderate</span> → <span style="color:#ef4444">high</span> structural priority from burial, inter-protein binding sites, plausible salt bridges and hydrogen bonds, disulfides, ligand contacts, and membrane association. This is a heuristic, not a measured or predicted mutation effect; grey means structure coordinates are unavailable.',
                 'constraint-confidence':'Constraint confidence: continuous <span style="color:#FF7D45">orange</span> → <span style="color:#FFDB13">yellow</span> → <span style="color:#65CBF3">light blue</span> → <span style="color:#0053D6">dark blue</span> (weak → strong) evidence support, averaged over active restraints at each residue. PAE is weighted more than pLDDT; grey means unavailable.',
@@ -17672,14 +18059,14 @@
                     : '<span class="qmean-pending">QMEANDisCo has not been calculated yet. Submit model for calculation in the Validation report section below.</span><button id="qmeanKeyUpdate" type="button" class="bg-slate-800 rounded-lg px-2 py-1">Open Validation report</button>',
                 element:'Element: <span style="color:#aeb7c4">C</span> · <span style="color:#4060ff">N</span> · <span style="color:#ff4040">O</span> · <span style="color:#ffdc38">S</span> · <span style="color:#ff9933">P</span> · <span style="color:#f8fafc">H</span>. Atom colours appear in Ball &amp; Stick and Surface.',
                 'side-chains':'Backbone: darker chain colour · Side chains: <span style="color:#f59e0b">nonpolar</span> · <span style="color:#c084fc">aromatic</span> · <span style="color:#38bdf8">polar</span> · <span style="color:#fb7185">basic</span> · <span style="color:#4ade80">acidic</span>.',
-                origin:'Origin: <span style="color:#3498db">Reference PDB</span> · <span style="color:#2eccbf">AlphaFold</span> · <span style="color:#31b2cd">Both</span>',
+                origin:originKeyHtml(pseudoAlphaFoldInOriginModel()),
                 'alpha-chunks':'AlphaFold alignment chunks: colours identify the groups shown in build stats; grey residues are outside groups or group data is unavailable.',
-                aligned:'<span style="color:#0284c7">Blue</span>: aligned residue · <span style="color:#00c9b7">Cyan</span>: similar, non-identical aligned residue (positive BLOSUM62 score) · <span style="color:#94a3b8">Grey</span>: unaligned residue',
+                aligned:'<span style="color:#0284c7">Blue</span>: identical aligned residue · <span style="color:#00c9b7">Cyan</span> → <span style="color:#00a0e8">cyan-blue</span>: positive BLOSUM62 substitution (higher score is bluer) · <span style="color:#d9c829">Yellow</span> → <span style="color:#7ebd30">green</span>: non-positive substitution (higher score is greener) · <span style="color:#94a3b8">Grey</span>: unaligned residue',
                 locked:`<span style="color:#ef4444">Red</span>: locked residue · <span style="color:#94a3b8">Grey</span>: unlocked residue. Reference-sourced aligned residues are locked in draft builds; other aligned residues are locked when farther than ${lockAlignedResiduesDistance} residues from an unaligned region.`,
                 membrane:'<span style="color:#ef4444">Red</span>: helix or sheet residue inside the membrane plates · <span style="color:#f97316">Orange</span>: other membrane-associated residue · <span style="color:#7dd3fc">Light blue</span>: other residues, including helix and sheet portions outside the membrane',
                 'membrane-placement':'Membrane placement influence: <span style="color:#ef4444">red</span> hydrophobic · <span style="color:#2563eb">blue</span> charged · <span style="color:#94a3b8">grey</span> other. Stronger colour means greater exposed-surface influence.',
                 charge:'Charge: <span style="color:#2563eb">blue</span> positive (Lys/Arg) · <span style="color:#93c5fd">pale blue</span> His · <span style="color:#ef4444">red</span> negative (Asp/Glu) · <span style="color:#94a3b8">grey</span> neutral.',
-                'accessible-surface-area':'Accessible surface area (residue-level estimate): blue = buried; orange = exposed. Estimated from C-alpha probe accessibility and local packing.',
+                'accessible-surface-area':'Residue exposure (unitless score): blue = buried; orange = exposed. Estimated from C-alpha probe accessibility and local packing.',
                 hydrophobicity:'Hydrophobicity: <span style="color:#38bdf8">hydrophilic</span> → <span style="color:#f97316">hydrophobic</span>',
                 secondary:'Secondary structure: <span style="color:#d946ef">helix</span> · <span style="color:#facc15">sheet</span> · <span style="color:#94a3b8">coil</span>',
                 plddt:'AlphaFold pLDDT: <span style="color:#ff7d45">&lt;50</span> · <span style="color:#ffdb13">50–70</span> · <span style="color:#65cbf3">70–90</span> · <span style="color:#1964b0">≥90</span> · grey: unavailable',
@@ -18128,12 +18515,12 @@
         const simulationAtomEntryCache=new WeakMap();
         function simulationAtomEntries() {
             const cached=simulationAtomEntryCache.get(physicsNodes);
-            if(cached&&physicsNodes.every((node,i)=>{const atom=node.res.atoms2[node.idx2];return cached.sources[i]===atom.sourceAtoms&&cached.sequence[i]===Boolean(atom.sequenceOnly);}))return cached.entries;
+            if(cached&&physicsNodes.every((node,i)=>{const atom=transferredModelResidue(node);return cached.sources[i]===atom.sourceAtoms&&cached.sequence[i]===Boolean(atom.sequenceOnly);}))return cached.entries;
             const entries=MemoryData.atomEntries(physicsNodes.map(node=>{
-                const ca=node.res.atoms2[node.idx2];
+                const ca=transferredModelResidue(node);
                 return ca.sourceAtoms?.length?ca.sourceAtoms:[{atomName:'CA',element:'C',x:ca.x,y:ca.y,z:ca.z,occupancy:1}];
             }));
-            simulationAtomEntryCache.set(physicsNodes,{entries,sources:physicsNodes.map(node=>node.res.atoms2[node.idx2].sourceAtoms),sequence:physicsNodes.map(node=>Boolean(node.res.atoms2[node.idx2].sequenceOnly))});return entries;
+            simulationAtomEntryCache.set(physicsNodes,{entries,sources:physicsNodes.map(node=>transferredModelResidue(node).sourceAtoms),sequence:physicsNodes.map(node=>Boolean(node.res.atoms2[node.idx2].sequenceOnly))});return entries;
         }
 
         function nucleotideBaseCenter(residue) {
@@ -19060,14 +19447,25 @@
             if(primary)primary.secondGeometry=copy(secondMembrane);
             return primary;
         }
-        function generateSimulationMmCifString(membraneGeometry = simulationMembraneSnapshot(), selectionOnly = false, visibleOnly = false, referenceFrame = false) {
+        function writeModifiedPeptideLinks(lines, exportedResidues, cifToken) {
+            const residues=[...exportedResidues.values()],links=[];
+            for(let i=1;i<residues.length;i++){
+                const left=residues[i-1],right=residues[i];
+                if(left.block!==right.block||left.index+1!==right.index||left.node.idx2+1!==right.node.idx2||
+                   (!left.modified&&!right.modified)||!left.names.has('C')||!right.names.has('N'))continue;
+                links.push([`modpep${links.length+1}`,'covale',left.chain,left.name,left.seq,'C',right.chain,right.name,right.seq,'N']);
+            }
+            if(!links.length)return;
+            lines.push('loop_','_struct_conn.id','_struct_conn.conn_type_id','_struct_conn.ptnr1_label_asym_id','_struct_conn.ptnr1_label_comp_id','_struct_conn.ptnr1_label_seq_id','_struct_conn.ptnr1_label_atom_id','_struct_conn.ptnr2_label_asym_id','_struct_conn.ptnr2_label_comp_id','_struct_conn.ptnr2_label_seq_id','_struct_conn.ptnr2_label_atom_id');
+            for(const row of links)lines.push(row.map(cifToken).join(' '));
+            lines.push('#');
+        }
+        function generateSimulationMmCifString(membraneGeometry = simulationMembraneSnapshot(), selectionOnly = false, visibleOnly = false, referenceFrame = false, includeModelConfidence = true) {
             if (!physicsNodes || !physicsNodes.length) return null;
 
             const lines = [];
             const dateStr = new Date().toISOString().slice(0, 10);
-            const PDBId = (modelData1 && modelData1.pdbId) ? modelData1.pdbId.toUpperCase() : 'MODEL1';
-            const AFId = (modelData2 && modelData2.pdbId) ? modelData2.pdbId.toUpperCase() : 'MODEL2';
-
+            const confidence=includeModelConfidence?calculateModelConfidence().scores:null;
             lines.push(`data_StringScape_Homology_Modeller_simulation`);
             lines.push(`#`);
             lines.push(`_entry.id StringScape_Homology_Modeller_simulation`);
@@ -19096,6 +19494,8 @@
             let resSeqInChain = 0;
             const entries = simulationAtomEntries();
             const coordinates = simulationAtomCoordinates(entries);
+            const exportedComponents = new Map();
+            const exportedResidues=new Map();
             let previousNode = -1;
             const cifToken = value => {
                 const s = String(value);
@@ -19123,7 +19523,13 @@
                 const chainId = cifToken((node.res && (node.res.c1 || node.res.c2)) ? (node.res.c1 || node.res.c2) : 'A');
 
                 // Reference-only entities use the reference coordinates and identity.
-                const resName = node.res.atoms2[node.idx2].resName || 'UNK';
+                const resName = transferredModelResidue(node).resName || 'UNK';
+                if(node.res.entityType==='protein'){if(!exportedResidues.has(nodeIndex))exportedResidues.set(nodeIndex,{node,index:nodeIndex,block:node.blockIdx,chain:node.res.c1||node.res.c2||'A',seq:resSeqInChain,name:resName,modified:transferredModelResidue(node)!==node.res.atoms2[node.idx2],names:new Set()});exportedResidues.get(nodeIndex).names.add(source.atomName);}
+                const component=transferredModelResidue(node);
+                if(component.componentBonds?.length){
+                    if(!exportedComponents.has(resName))exportedComponents.set(resName,{bonds:component.componentBonds,names:new Set()});
+                    exportedComponents.get(resName).names.add(source.atomName);
+                }
                 const originValue = node.res.referenceOnly?1.0:node.idx1 !== null
                     ? (1.0 - morphAlpha) + morphAlpha * 2.0
                     : 2.0;
@@ -19132,7 +19538,8 @@
                 const y = (coordinates[k].y+(referenceFrame?physicsCenterOffset.cy:0)).toFixed(3);
                 const z = (coordinates[k].z+(referenceFrame?physicsCenterOffset.cz:0)).toFixed(3);
                 const occ = Number(source.occupancy ?? 1).toFixed(2);
-                const bIso = originValue.toFixed(2);
+                const confidenceValue=confidence?.[nodeIndex];
+                const bIso = includeModelConfidence?(Number.isFinite(confidenceValue)?confidenceValue.toFixed(4):'?'):originValue.toFixed(2);
                 const authAsym = chainId;
                 const authSeq = node.res.entityType==='other'?(node.res.atoms1[node.idx1]?.resSeq||resSeqInChain):resSeqInChain;
 
@@ -19140,6 +19547,16 @@
             }
 
             lines.push(`#`);
+            const bondRows=[];
+            for(const [name,component] of exportedComponents)for(const bond of component.bonds){
+                if(component.names.has(bond.a)&&component.names.has(bond.b))bondRows.push([name,bond.a,bond.b,bond.order]);
+            }
+            if(bondRows.length){
+                lines.push('loop_','_chem_comp_bond.comp_id','_chem_comp_bond.atom_id_1','_chem_comp_bond.atom_id_2','_chem_comp_bond.value_order');
+                for(const row of bondRows)lines.push(row.map(cifToken).join(' '));
+                lines.push('#');
+            }
+            writeModifiedPeptideLinks(lines,exportedResidues,cifToken);
             if(membraneGeometry && !selectionOnly && (!visibleOnly || membraneVisible)){
                 // Non-atomic membrane geometry lives in its own category. It must
                 // never be mistaken for simulated atoms or chemical bonds.
@@ -19203,7 +19620,7 @@
             const entries = simulationAtomEntries(), coordinates = simulationAtomCoordinates(entries);
             return entries.map((entry, index) => {
                 const node = physicsNodes[entry.nodeIndex], source = entry.source;
-                return { atomName: source.atomName, element: source.element, resName: node.res.atoms2[node.idx2]?.resName || 'UNK',
+                return { atomName: source.atomName, element: source.element, resName: transferredModelResidue(node)?.resName || 'UNK',
                     chainId: node.res.c1 || node.res.c2 || 'A', resSeq: source.resSeq ?? node.res.atoms2[node.idx2]?.resSeq ?? 1,
                     insertionCode: source.insertionCode || '', occupancy: source.occupancy, bFactor: source.bFactor, occlusionFactor: physicsOcclusionFactors[entry.nodeIndex] ?? 1,
                     groupPdb: source.groupPdb || 'ATOM', x: coordinates[index].x, y: coordinates[index].y, z: coordinates[index].z };
@@ -19234,23 +19651,41 @@
 
         window.generateSimulationMmCifString = generateSimulationMmCifString;
 
-        function downloadSimulationAsMmCif(selectionOnly = false, visibleOnly = false) {
+        async function prepareExportConfidence() {
+            const warnings=[],start=performance.now(),limit=15000;
+            let timer;
+            try {
+                const timeout=new Promise(resolve=>{timer=setTimeout(()=>resolve('timeout'),limit);});
+                const result=await Promise.race([loadValidationPae().then(()=> 'finished'),timeout]);
+                if(result==='timeout')warnings.push('Timed out waiting for AlphaFold PAE; unavailable confidence values are null.');
+                else while(validationState.paeLoading&&performance.now()-start<limit)await new Promise(resolve=>setTimeout(resolve,100));
+                if(validationState.paeLoading&&!warnings.length)warnings.push('Timed out waiting for AlphaFold PAE; unavailable confidence values are null.');
+            } catch(error) {warnings.push(`AlphaFold PAE could not be loaded: ${error.message}`);}
+            finally {clearTimeout(timer);}
+            return warnings;
+        }
+
+        async function downloadSimulationAsMmCif(selectionOnly = false, visibleOnly = false) {
             if (selectionOnly && !simulationAtomEntries().some(atomEntrySelected)) { showError("Select model atoms or residues to download."); return; }
             if (visibleOnly && !simulationAtomEntries().some(entry => (!selectionOnly || atomEntrySelected(entry)) && isNodeVisibleInPhysics(physicsNodes[entry.nodeIndex]))) { showError("No matching model atoms are visible to download."); return; }
+            const nodes=physicsNodes,generation=modelBuildGeneration;
+            if(!nodes.length){showError('No simulation structure available to download. Please load a structure first.');return;}
+            await prepareExportConfidence();
+            if(nodes!==physicsNodes||generation!==modelBuildGeneration){showError('The model changed while preparing the download. Please try again.');return;}
             const cifContent = generateSimulationMmCifString(undefined, selectionOnly, visibleOnly);
             if (!cifContent) {
                 showError('No simulation structure available to download. Please load a structure first.');
                 return;
             }
 
-            const PDBId = (modelData1 && modelData1.pdbId) ? modelData1.pdbId.toUpperCase() : 'MODEL1';
-            const AFId = (modelData2 && modelData2.pdbId) ? modelData2.pdbId.toUpperCase() : 'MODEL2';
+            const references=referenceFiles?.length ? referenceFiles.map(file=>file.pdbId) : (modelData1?.pdbId || '').split(/\s*\+\s*/);
+            const targets=modelData2?.files?.length ? modelData2.files.map(file=>file.displayName || file.pdbId) : (modelData2?.pdbId || '').split(/\s*,\s*/);
 
             const blob = new Blob([cifContent], { type: 'chemical/x-mmcif;charset=utf-8' });
             const url = URL.createObjectURL(blob);
             const link = document.createElement('a');
             link.href = url;
-            link.download = `simulation_${PDBId}_${AFId}_alpha${morphAlpha.toFixed(2)}.cif`;
+            link.download = window.StructureFilename.make({references,targets,selectionOnly,visibleOnly});
             document.body.appendChild(link);
             link.click();
             document.body.removeChild(link);
@@ -19325,7 +19760,7 @@
         document.addEventListener('scroll',()=>{if(!downloadMenu.classList.contains('hidden'))positionDownloadMenu();},true);
         document.addEventListener('click',event=>{if(!downloadMenu.contains(event.target)&&!downloadButtons.some(button=>button.contains(event.target))){downloadMenu.classList.add('hidden');downloadButton.setAttribute('aria-expanded','false');}});
         document.addEventListener('keydown',event=>{if(event.key==='Escape'&&!downloadMenu.classList.contains('hidden')){downloadMenu.classList.add('hidden');downloadButton.setAttribute('aria-expanded','false');downloadButton.focus();}});
-        downloadMenu.addEventListener('click',async event=>{const button=event.target.closest('[data-download-format]');if(!button)return;const format=button.dataset.downloadFormat, selected=document.getElementById('downloadSelectionOnly').checked, visible=document.getElementById('downloadVisibleOnly').checked;downloadMenu.classList.add('hidden');downloadButton.setAttribute('aria-expanded','false');if(format==='session'){document.getElementById('sessionDownload').click();return;}if(format==='cif'){downloadSimulationAsMmCif(selected,visible);return;}const badge=document.getElementById('surfaceDownloadLoading'), viewer=document.getElementById('physicsContainer');
+        downloadMenu.addEventListener('click',async event=>{const button=event.target.closest('[data-download-format]');if(!button)return;const format=button.dataset.downloadFormat, selected=document.getElementById('downloadSelectionOnly').checked, visible=document.getElementById('downloadVisibleOnly').checked;downloadMenu.classList.add('hidden');downloadButton.setAttribute('aria-expanded','false');if(format==='session'){document.getElementById('sessionDownload').click();return;}if(format==='cif'){try{await downloadSimulationAsMmCif(selected,visible);}catch(error){showError('Structure download failed: '+error.message);}return;}if(format==='residue-variables'){try{await downloadResidueVariables(selected,visible);}catch(error){showError('Residue variable download failed: '+error.message);}return;}const badge=document.getElementById('surfaceDownloadLoading'), viewer=document.getElementById('physicsContainer');
             if(!badge.classList.contains('hidden'))return;
             viewer.scrollIntoView({behavior:'smooth',block:'center'});
             badge.querySelector('span').textContent=`Loading surface to download .${format}`;
@@ -20126,6 +20561,7 @@
             document.getElementById('referenceSequenceSearchStatus').textContent='';updateBuildButtonState();
         });
         window.addEventListener('resize',resizeStructureIdInputs);
+        document.getElementById('manualStructureOptions')?.addEventListener('toggle',()=>requestAnimationFrame(resizeStructureIdInputs));
         document.getElementById('fetchReferenceSequencesBtn')?.addEventListener('click',()=>fetchReferencePdbsForSequences('sequence'));
         document.getElementById('fetchReferenceQueryBtn')?.addEventListener('click',()=>fetchReferencePdbsForSequences('query'));
         document.getElementById('viewReferenceSearchResultsBtn')?.addEventListener('click',event=>{
@@ -20335,9 +20771,9 @@
         if (physicsColorSelect && physicsColorMenu && physicsColorMenuButton) {
             const colorOptions=new Map([...physicsColorSelect.options].map(option=>[option.value,option]));
             const colorColumns=[
-                [['Main',['running-simulation','chain','molecule-type','chain-random','protein-id','residue-index','secondary','model-confidence','local-confidence','placement-2','placement-5','uniform']],
-                 ['Properties',['backbone-issues','steric-clashes','side-chains','element','charge','hydrophobicity','accessible-surface-area','mutations','mutation-effect-basic']]],
-                [['Regions',['structure-domains','ted-domains','binding-sites','binding-site-type','aligned','locked','alpha-chunks','origin']],
+                [['Main',['running-simulation','molecule-type','chain','chain-random','protein-id','aligned','residue-index','secondary','model-confidence','local-confidence','placement-2','placement-5','uniform']],
+                 ['Regions',['structure-domains','ted-domains','binding-sites','binding-site-type','locked','alpha-chunks','origin']]],
+                [['Properties',['backbone-issues','steric-clashes','side-chains','element','charge','hydrophobicity','accessible-surface-area','reference-modified','mutations','mutation-effect-basic']],
                  ['Comparison',['rotational-symmetry','pattern-variance','equivalent-protein-shape','keyframe-difference','difference','af-difference']],
                  ['Scores',['alpha-pae','plddt','constraint-confidence','spring-strain']]],
                 [['Membrane',['membrane','membrane-placement']],
@@ -20386,7 +20822,7 @@
             physicsColorMenuButton.addEventListener('click',()=>{
                 const opening=physicsColorMenu.classList.toggle('hidden')===false;
                 physicsColorMenuButton.setAttribute('aria-expanded',String(opening));
-                if(opening)placePhysicsColorMenu();
+                if(opening){syncRunningSimulationMenuOption();placePhysicsColorMenu();}
             });
             document.addEventListener('click',event=>{
                 if(!physicsColorMenu.contains(event.target)&&!physicsColorMenuButton.contains(event.target)){
@@ -20685,7 +21121,7 @@
                     const snapshot=chains=>Object.fromEntries(Object.entries(chains).map(([key,atoms])=>[key,atoms.map(modellingAtomSnapshot)]));
                     const candidates=Object.fromEntries(Object.entries(refChains).map(([key,atoms])=>[key,Object.keys(targetChains).filter(targetKey=>(targetChains[targetKey][0]?.entityType||'protein')===(atoms[0]?.entityType||'protein'))]));
                     cancelModellingCalculations();
-                    const output=await runModellingWorker({id:modellingCalculationVersion,chainCandidates:candidates,sequenceFallbackChains:Object.keys(refChains),mergeAcrossReferenceSources:false,chains1:snapshot(refChains),chains2:snapshot(targetChains),threshold:parseFloat(document.getElementById('similarityThreshold').value)||25,editedMatches:[],settings:{mode:alignmentMode,gapOpen:alignmentGapOpen,gapExtend:alignmentGapExtend}});
+                    const output=await runModellingWorker({id:modellingCalculationVersion,chainCandidates:candidates,sequenceFallbackChains:Object.keys(refChains),mergeAcrossReferenceSources:false,chains1:snapshot(refChains),chains2:snapshot(targetChains),threshold:parseFloat(document.getElementById('similarityThreshold').value)||20,editedMatches:[],settings:{mode:alignmentMode,gapOpen:alignmentGapOpen,gapExtend:alignmentGapExtend}});
                     if(inputKey!==currentModelInputKey())throw new Error('Inputs changed. Prepare the preview again.');
                     previewStatus.textContent='Applying reference locks and projecting clashes…';
                     const detailsResults=output.results.map(r=>({...r,atoms1:r.referenceOnly?refChains[r.c1]:undefined}));
@@ -23054,11 +23490,11 @@
             const version=validationState.version;
             const status=validationElement('validationStatus');
             status.textContent='Loading available AlphaFold PAE, then calculating validation metrics…';
-            const files=modelData2.files.filter(file=>!alphaFoldMolstarFiles.find(f=>f.pdbId===file.pdbId)?.sequenceOnly && /^(?:AF[-_])?([A-Z0-9]{6,10})(?:[-_]F\d+)?$/i.test(file.pdbId));
+            const files=modelData2.files.filter(file=>!alphaFoldMolstarFiles.find(f=>f.pdbId===file.pdbId)?.sequenceOnly && (file.pseudoAlphaFold || /^(?:AF[-_])?([A-Z0-9]{6,10})(?:[-_]F\d+)?$/i.test(file.pdbId)));
             for(const file of files){await (async()=>{
                 if(validationState.pae.has(file.fileIndex))return;
                 try{
-                    const accession=file.pdbId.replace(/^AF[-_]/i,'').replace(/[-_]F\d+$/i,'');
+                    const accession=file.pseudoAlphaFold?.templateAccession || file.pdbId.replace(/^AF[-_]/i,'').replace(/[-_]F\d+$/i,'');
                     const lookup=await fetch(`https://alphafold.ebi.ac.uk/api/prediction/${encodeURIComponent(accession)}`);
                     if(!lookup.ok)return;
                     const records=await lookup.json();
@@ -23068,11 +23504,14 @@
                     const response=await fetch(url);
                     if(!response.ok)return;
                     const data=await response.json();
-                    const matrix=(Array.isArray(data)?data[0]:data)?.predicted_aligned_error;
+                    let matrix=(Array.isArray(data)?data[0]:data)?.predicted_aligned_error;
+                    if(file.pseudoAlphaFold && Array.isArray(matrix)) {
+                        matrix=window.PseudoAlphaFoldConfidence.transferConfidence(file.pseudoAlphaFold.mapping, [], matrix).pae;
+                    }
                     if(version===validationState.version&&Array.isArray(matrix)&&Array.isArray(matrix[0])){
                         const size=matrix.length,values=new Float32Array(size*size);
                         if(matrix.some(row=>!Array.isArray(row)||row.length!==size))throw Error('Invalid PAE dimensions');
-                        for(let i=0;i<size;i++){values.set(matrix[i],i*size);matrix[i]=null;}
+                        for(let i=0;i<size;i++){values.set(matrix[i].map(value=>value===null?NaN:value),i*size);matrix[i]=null;}
                         validationState.pae.set(file.fileIndex,{size,values});
                         if(validationState.omittedPaeFileIndices)validationState.omittedPaeFileIndices=validationState.omittedPaeFileIndices.filter(index=>index!==file.fileIndex);
                         springPaeRevision++;
@@ -23236,7 +23675,7 @@
                 if(!first||!second||first.res.entityType!=='protein'||second.res.entityType!=='protein')continue;
                 const afA=validationAtom(first,'af'),afB=validationAtom(second,'af');
                 const refA=validationAtom(first,'reference'),refB=validationAtom(second,'reference');
-                const plddtValues=[afA?.plddt,afB?.plddt].filter(value=>Number.isFinite(value)&&value>0);
+                const plddtValues=[afA?.plddt,afB?.plddt].filter(value=>Number.isFinite(value)&&value>=0&&value<=100);
                 const plddt=plddtValues.length===2?validationMean(plddtValues):null;
                 const pae=validationPae(afA,afB);
                 let countReferences=0;for(const distance of spring.references||[])if(Number.isFinite(distance))countReferences++;
@@ -24040,7 +24479,7 @@ window.buildHomologyModel = async function({referenceStructure, uniprotIds, conv
             nodes:physicsNodes.map((n,index)=>n.res.entityType==='protein'?{index,xyz:[n.x,n.y,n.z],referenceChain:n.res.c1,reference:cleanAtom(validationAtom(n,'reference')),alphaFold:cleanAtom(validationAtom(n,'alphaFold'))}:null).filter(Boolean),
             alphaFold:modelData2.caAtoms.filter(a=>a.entityType==='protein').map(cleanAtom),
             pae:Object.fromEntries(modelData2.files.map(f=>[f.pdbId,validationPaeExport(validationState.pae.get(f.fileIndex))])),
-            settings:{morphAlpha,springCutoffVal,seed,requireAlphaFoldForEveryProteinChain,forceSequenceAccessions,sourceInputs:alphaFoldMolstarFiles.map(file=>({accession:file.pdbId,sequenceOnly:file.sequenceOnly,reason:file.fallbackReason||null,alphaFoldCoordinates:file.alphaFoldCoordinates,alphaFoldEntryCount:file.alphaFoldEntryCount})),apiVersion:2,script:document.getElementById('appScript')?.src,buildSettings:Object.fromEntries([...document.querySelectorAll('#buildSettingsContent input[id],#buildSettingsContent select[id]')].map(element=>[element.id,element.type==='checkbox'?element.checked:element.value]))}};
+            settings:{morphAlpha,springCutoffVal,seed,requireAlphaFoldForEveryProteinChain,forceSequenceAccessions,sourceInputs:alphaFoldMolstarFiles.map(file=>({accession:file.pdbId,sequenceOnly:file.sequenceOnly,reason:file.fallbackReason||null,alphaFoldCoordinates:file.alphaFoldCoordinates,alphaFoldEntryCount:file.alphaFoldEntryCount})),apiVersion:2,script:document.getElementById('appScript')?.src,buildSettings:Object.fromEntries([...document.querySelectorAll('#buildSettingsContent input[id],#buildSettingsContent select[id]')].filter(element=>element.id!=='blastEmailSetting').map(element=>[element.id,element.type==='checkbox'?element.checked:element.value]))}};
     } finally {clearInterval(physicsTimer);physicsRunning=false;Math.random=originalRandom;window.__benchmarkRun=null;}
 };
 if(new URLSearchParams(location.search).has('benchmark')){
@@ -24092,7 +24531,7 @@ if(window.AppPerformanceDiagnostics){
 
 
 // Comparison values share the same model and score calculations as the viewer.
-function physicsComparisonValues(mode){
+function physicsComparisonValues(mode,options={}){
     const scoreModes={'constraint-confidence':'confidence','spring-strain':'strain','membrane-score':'membraneScore','model-confidence':'combined','alpha-pae':'pae'};
     let scores=null;
     if(['model-confidence','local-confidence','placement-2','placement-5'].includes(mode))scores=calculateModelConfidence()[{'model-confidence':'scores','local-confidence':'local','placement-2':'placement2','placement-5':'placement5'}[mode]];
@@ -24106,7 +24545,7 @@ function physicsComparisonValues(mode){
         scores=Array(physicsNodes.length).fill(null);
         if(validationState.qmeanNodeOrder?.length===validationState.qmean?.local?.length)validationState.qmeanNodeOrder.forEach((i,k)=>scores[i]=validationState.qmean.local[k]);
     }
-    if(mode==='pattern-variance'){updatePatternVariance(true);scores=patternVarianceScores;}
+    if(mode==='pattern-variance'){if(!options.useExisting)updatePatternVariance(true);scores=patternVarianceScores;}
     if(mode==='rotational-symmetry'){updateRotationalSymmetry();scores=rotationalSymmetryScores;}
     if(mode==='equivalent-protein-shape'){updateEquivalentProteinShape(true);scores=equivalentProteinShapeScores;}
     if(mode==='af-difference')scores=afHomologyDistances();
@@ -24123,6 +24562,7 @@ function physicsComparisonValues(mode){
         if(mode==='ted-domains'){const domain=tedDomainAt(source);return domain?`${uniProtAccession(source.sourcePdbId)}: ${domain.id.split('_').pop()} (${domain.boundaries})`:null;}
         if(UNI_PROT_FEATURE_MODES[mode]){if(!atom||!uniProtAnnotationForAtom(atom))return null;const f=uniProtFeatureAt(atom,UNI_PROT_FEATURE_MODES[mode]);return f?`${uniProtAccession(atom.sourcePdbId)}: ${f.description||f.type} (${f.start}–${f.end})`:'No annotation';}
         switch(mode){
+            case 'reference-modified':return referenceModifiedResidue(node)?'Modified':'Not modified';
             case 'running-simulation':{
                 if(!groupSimulation||groupSimulation.index<0)return null;
                 return runningSimulationStatus(groupSimulation,node.blockIdx);
@@ -24132,11 +24572,11 @@ function physicsComparisonValues(mode){
             case 'uniform':return 'All proteins';
             case 'residue-index':return node.idx2??node.idx1;
             case 'hydrophobicity':return HYDROPHOBICITY[atom?.singleChar]??null;
-            case 'plddt':return Number.isFinite(atom?.plddt)&&atom.plddt>0?atom.plddt:null;
+            case 'plddt':return Number.isFinite(atom?.plddt)&&atom.plddt>=0&&atom.plddt<=100?atom.plddt:null;
             case 'secondary':return atom?atom.secondaryType||'coil':null;
             case 'charge':return !atom?.singleChar?null:['D','E'].includes(atom.singleChar)?'Negative':['K','R'].includes(atom.singleChar)?'Positive':atom.singleChar==='H'?'Partial positive':'Neutral';
             case 'aligned':return node.usedInAlignment?'Aligned':'Not aligned';
-            case 'origin':return atom&&!node.res.referenceOnly?(ref?'Reference + AlphaFold':'AlphaFold'):ref?'Reference':null;
+            case 'origin':return residueOrigin(node).displayed;
             case 'difference':return physicsReferenceDistance(node);
             case 'binding-sites':return bindingSiteCache.siteIds[i];
             case 'binding-site-type':return bindingSiteCache.typeIds[i];
@@ -24145,6 +24585,52 @@ function physicsComparisonValues(mode){
             default:return null;
         }
     });
+}
+async function downloadResidueVariables(selectionOnly=false,visibleOnly=false){
+    if(!physicsNodes.length){showError('No model is available. Please build a structure first.');return;}
+    const entries=simulationAtomEntries(),nodes=physicsNodes,generation=modelBuildGeneration;
+    if(!entries.some(entry=>(!selectionOnly||atomEntrySelected(entry))&&(!visibleOnly||isNodeVisibleInPhysics(nodes[entry.nodeIndex])))){
+        showError(selectionOnly?'No selected model atoms match the download filters.':'No model atoms are visible to download.');return;
+    }
+    const warnings=await prepareExportConfidence();
+    let pairValuesAvailable=true,timer;
+    try {
+        if(physicsSprings.length){
+            const timeout=new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error('Calculation timed out')),15000);});
+            await Promise.race([calculateValidationPairsAsync(),timeout]);
+        }
+    } catch(error){pairValuesAvailable=false;warnings.push(`Restraint variables unavailable: ${error.message}`);}
+    finally{clearTimeout(timer);}
+    let patternAvailable=true;
+    try {await updatePatternVariance(false);patternAvailable=patternDetectionSnapshot?.nodes===nodes;}catch(error){patternAvailable=false;warnings.push(`Pattern variance unavailable: ${error.message}`);}
+    if(nodes!==physicsNodes||generation!==modelBuildGeneration)throw new Error('The model changed while preparing the download. Please try again.');
+    const api=window.ResidueVariableExport,definitions={},values={},options=[...document.getElementById('physicsColorSelect').options];
+    const labels=new Map(options.map(option=>[option.value,option.textContent.trim()]));
+    for(const [mode,description] of Object.entries(api.descriptions)){
+        const metadata=window.ProteinVariableComparison?.metadata?.[mode];
+        const specialTypes={'origin-code':'continuous','origin-sources':'source list','pdbe-annotations':'continuous',mutations:'continuous',locked:'boolean',element:'atom list','side-chains':'atom list'};
+        definitions[mode]={label:labels.get(mode)||mode,description,type:specialTypes[mode]||metadata?.type||(PD_BE_SIM_MODES.includes(mode)?'annotation list':'categorical'),unit:metadata?.unit||null};
+        if(mode==='element'||mode==='side-chains')continue;
+        try {
+            if(mode==='origin-sources')values[mode]=nodes.map(node=>residueOrigin(node).sources);
+            else if(mode==='origin-code')values[mode]=nodes.map(node=>window.ResidueOrigin.legacyCode(residueOrigin(node),morphAlpha));
+            else if(mode==='molecule-type')values[mode]=nodes.map(node=>moleculeTypeForNode(node));
+            else if(mode==='locked')values[mode]=nodes.map(node=>Boolean(lockAlignedResiduesToReference&&node.referenceLockTarget));
+            else if(mode==='alpha-chunks')values[mode]=nodes.map(node=>Number.isInteger(node.chunkAlignmentGroup)?node.chunkAlignmentGroup:null);
+            else if(mode==='structure-domains'){const domains=calculateStructureDomains(nodes);values[mode]=nodes.map((_,i)=>domains.get(i)||null);}
+            else if(mode==='pdbe-annotations')values[mode]=nodes.map(node=>{const atom=node.idx2!=null?node.res.atoms2?.[node.idx2]:null,record=pdbeRecords.get(uniProtAccession(atom?.sourcePdbId));return record instanceof Map?pdbeFeatures(node).length:null;});
+            else if(mode==='mutations')values[mode]=nodes.map(node=>{const record=mutationRecords.get(mutationIdentity(node.res).key);return record&&!record.error?mutationFeatures(node).length:null;});
+            else if(PD_BE_SIM_MODES.includes(mode))values[mode]=nodes.map(node=>{const result=pdbeSimulationValue(node,mode);return result?[...result]:null;});
+            else if(mode==='aligned')values[mode]=nodes.map(node=>{const evidence=nodeAlignmentEvidence(node);return (evidence===undefined?node.usedInAlignment:evidence!==0)?'Aligned':'Not aligned';});
+            else if((!pairValuesAvailable&&['constraint-confidence','spring-strain','membrane-score'].includes(mode))||(!patternAvailable&&mode==='pattern-variance'))values[mode]=nodes.map(()=>null);
+            else values[mode]=physicsComparisonValues(mode,{useExisting:true});
+        }catch(error){values[mode]=nodes.map(()=>null);warnings.push(`${definitions[mode].label} unavailable: ${error.message}`);}
+    }
+    const report=api.build({nodes,entries,values,definitions,selectionOnly,visibleOnly,selected:atomEntrySelected,visible:isNodeVisibleInPhysics,modelResidue:transferredModelResidue,warnings});
+    const references=referenceFiles?.length?referenceFiles.map(file=>file.pdbId):(modelData1?.pdbId||'').split(/\s*\+\s*/);
+    const targets=modelData2?.files?.length?modelData2.files.map(file=>file.displayName||file.pdbId):(modelData2?.pdbId||'').split(/\s*,\s*/);
+    const name=window.StructureFilename.make({references,targets,selectionOnly,visibleOnly}).replace(/\.cif$/,'_residue-variables.json');
+    saveBlob(new Blob([JSON.stringify(report,null,2)],{type:'application/json;charset=utf-8'}),name);
 }
 const physicsComparisonPanel=document.getElementById('physicsVariableComparison');
 if(physicsComparisonPanel&&window.ProteinVariableComparison){

@@ -78,7 +78,7 @@
     }
     function detailDuration(group,label,durationMs,metadata={}){
         if(state.startedAt===null||state.finishedAt!==null||!Number.isFinite(durationMs))return;
-        state.details.push({group,label,...metadata,status:'Done',durationMs});
+        state.details.push({group,label,...metadata,status:metadata.status||'Done',durationMs});
     }
     function detailWrap(group,label,fn){return function(...args){
         const sample=detailStart(group,typeof label==='function'?label(...args):label);
